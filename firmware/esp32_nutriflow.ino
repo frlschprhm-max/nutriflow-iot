@@ -33,8 +33,8 @@
 #include <time.h>
 
 // --- Konfigurasi WiFi & Supabase ---
-const char* WIFI_SSID = "GANTI_NAMA_WIFI_ANDA";
-const char* WIFI_PASS = "GANTI_PASSWORD_WIFI_ANDA";
+const char* WIFI_SSID = "NutriFlow";
+const char* WIFI_PASS = "NutriFlowADMIN";
 
 #define USE_STATIC_IP false
 IPAddress local_IP(192, 168, 1, 51);
@@ -421,6 +421,10 @@ void pollCloudState() {
 
 void setup() {
   Serial.begin(115200);
+  delay(500);
+  Serial.println();
+  Serial.println("=== NutriFlow ESP32 Booting ===");
+
   pinMode(PIN_TRIG, OUTPUT);
   pinMode(PIN_ECHO, INPUT);
 
@@ -430,6 +434,7 @@ void setup() {
       digitalWrite(actuators[i].pin, actuators[i].state ? LOW : HIGH);
     }
   }
+  Serial.println("[INIT] Pin sensor & relay selesai.");
 
   servoHarvest360.attach(18);
   servoFeed.attach(23);
@@ -440,13 +445,19 @@ void setup() {
     WiFi.config(local_IP, gateway, subnet, primaryDNS);
   }
 
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("Menghubungkan WiFi");
+  Serial.print("[WIFI] Menghubungkan ke ");
+  Serial.println(WIFI_SSID);
+  int tries = 0;
   while (WiFi.status() != WL_CONNECTED) {
-    delay(400);
+    delay(500);
     Serial.print(".");
+    if (++tries % 30 == 0) {
+      Serial.println("\n[WIFI] Belum terhubung! Pastikan WiFi 2.4GHz & password benar.");
+    }
   }
-  Serial.println("\nWiFi Terhubung! IP ESP32: " + WiFi.localIP().toString());
+  Serial.println("\n[WIFI] Terhubung! IP ESP32: " + WiFi.localIP().toString());
 
   server.on("/status", HTTP_GET, handleStatusEndpoint);
   server.on("/status", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });

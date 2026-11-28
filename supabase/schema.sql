@@ -139,6 +139,14 @@ CREATE TABLE IF NOT EXISTS public.fish_logs (
 );
 
 -- ============================================================================
+-- GRANT PERMISSIONS (Mencegah error "permission denied for table ...")
+-- ============================================================================
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.sensor_logs, public.actuator_controls, public.schedules, public.settings, public.wolffia_scans TO anon;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
+-- ============================================================================
 -- ROW LEVEL SECURITY (RLS) POLICIES
 -- ============================================================================
 ALTER TABLE public.sensor_logs ENABLE ROW LEVEL SECURITY;

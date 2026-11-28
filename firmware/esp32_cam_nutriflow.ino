@@ -22,11 +22,11 @@
 #include <ArduinoJson.h>
 
 // --- Konfigurasi WiFi ---
-const char* WIFI_SSID = "GANTI_NAMA_WIFI_ANDA";
-const char* WIFI_PASS = "GANTI_PASSWORD_WIFI_ANDA";
+const char* WIFI_SSID = "NutriFlow";
+const char* WIFI_PASS = "NutriFlowADMIN";
 
-// --- Konfigurasi Static IP (Ubah USE_STATIC_IP ke true jika ingin IP tetap) ---
-#define USE_STATIC_IP true
+// --- Konfigurasi Static IP (false = pakai DHCP otomatis agar cocok di semua WiFi/Hotspot) ---
+#define USE_STATIC_IP false
 IPAddress local_IP(192, 168, 1, 50);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
