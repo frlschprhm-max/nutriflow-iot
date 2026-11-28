@@ -20,6 +20,8 @@ export default function NumberPickerModal({
   const wheelRef = useRef(null);
   const scrollTimerRef = useRef(null);
 
+  const decimals = step < 1 ? 1 : 0;
+
   const items = useMemo(() => {
     if (Array.isArray(options) && options.length > 0) {
       return options.map((opt) =>
@@ -27,11 +29,15 @@ export default function NumberPickerModal({
       );
     }
     const list = [];
-    for (let v = min; v <= max; v += step) {
-      list.push({ value: v, sublabel: '' });
+    const totalSteps = Math.round((max - min) / step);
+    for (let i = 0; i <= totalSteps; i++) {
+      const v = Number((min + i * step).toFixed(decimals));
+      if (v <= max + 1e-6) {
+        list.push({ value: v, sublabel: '' });
+      }
     }
     return list;
-  }, [options, min, max, step]);
+  }, [options, min, max, step, decimals]);
 
   const findClosestIndex = (targetVal) => {
     let bestIdx = 0;
@@ -190,7 +196,7 @@ export default function NumberPickerModal({
                         : 'scale-90 text-sm text-slate-500 opacity-40'
                     }`}
                   >
-                    <span>{item.value}</span>
+                    <span>{decimals > 0 ? item.value.toFixed(decimals) : item.value}</span>
                     <span className="text-xs font-semibold opacity-80">{unit}</span>
                     {item.sublabel && (
                       <span className="ml-1 text-[10px] font-sans font-normal text-slate-400">

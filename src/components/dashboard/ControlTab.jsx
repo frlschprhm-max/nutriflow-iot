@@ -101,19 +101,19 @@ const NUMBER_CONFIGS = {
   servoHarvestSec: {
     title: 'Putar Maju Servo 360°',
     unit: 'dtk',
-    min: 1,
+    min: 0.1,
     max: 15,
-    step: 1,
-    presets: [1, 2, 3, 5, 8, 10],
+    step: 0.1,
+    presets: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
     accent: 'purple',
   },
   servoHarvestBackSec: {
     title: 'Putar Mundur Servo 360°',
     unit: 'dtk',
-    min: 1,
+    min: 0.1,
     max: 15,
-    step: 1,
-    presets: [1, 2, 3, 5, 8, 10],
+    step: 0.1,
+    presets: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
     accent: 'purple',
   },
   servoFeedCloseDeg: {
@@ -283,10 +283,13 @@ export default function ControlTab({
       ),
       harvest_pump_sec: Math.max(1, Number(overrides.harvestPumpSec ?? harvestPumpSec) || 10),
       heater_duration_min: Math.max(1, Number(overrides.heaterDurationMin ?? heaterDurationMin) || 60),
-      servo_harvest_sec: Math.max(1, Number(overrides.servoHarvestSec ?? servoHarvestSec) || 3),
+      servo_harvest_sec: Math.max(
+        0.1,
+        Number((Number(overrides.servoHarvestSec ?? servoHarvestSec) || 3).toFixed(1))
+      ),
       servo_harvest_back_sec: Math.max(
-        1,
-        Number(overrides.servoHarvestBackSec ?? servoHarvestBackSec) || 3
+        0.1,
+        Number((Number(overrides.servoHarvestBackSec ?? servoHarvestBackSec) || 3).toFixed(1))
       ),
       servo_harvest_reverse: Boolean(
         overrides.servoHarvestReverse !== undefined

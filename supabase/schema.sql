@@ -77,20 +77,22 @@ CREATE TABLE IF NOT EXISTS public.settings (
   harvest_trigger_pct NUMERIC(5, 2) NOT NULL DEFAULT 90,
   harvest_pump_sec INT NOT NULL DEFAULT 10,
   heater_duration_min INT NOT NULL DEFAULT 60,
-  servo_harvest_sec INT NOT NULL DEFAULT 3,
-  servo_harvest_back_sec INT NOT NULL DEFAULT 3,
+  servo_harvest_sec NUMERIC(4, 1) NOT NULL DEFAULT 3.0,
+  servo_harvest_back_sec NUMERIC(4, 1) NOT NULL DEFAULT 3.0,
   servo_harvest_reverse BOOLEAN NOT NULL DEFAULT FALSE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Pastikan kolom baru tetap ditambahkan jika tabel settings sudah pernah dibuat sebelumnya
+-- Pastikan kolom baru tetap ditambahkan & mendukung desimal 0.1 detik
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS growlight_on TEXT NOT NULL DEFAULT '06:00';
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS growlight_off TEXT NOT NULL DEFAULT '18:00';
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS harvest_trigger_pct NUMERIC(5, 2) NOT NULL DEFAULT 90;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS harvest_pump_sec INT NOT NULL DEFAULT 10;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS heater_duration_min INT NOT NULL DEFAULT 60;
-ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_sec INT NOT NULL DEFAULT 3;
-ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_back_sec INT NOT NULL DEFAULT 3;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_sec NUMERIC(4, 1) NOT NULL DEFAULT 3.0;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_back_sec NUMERIC(4, 1) NOT NULL DEFAULT 3.0;
+ALTER TABLE public.settings ALTER COLUMN servo_harvest_sec TYPE NUMERIC(4, 1) USING servo_harvest_sec::NUMERIC(4, 1);
+ALTER TABLE public.settings ALTER COLUMN servo_harvest_back_sec TYPE NUMERIC(4, 1) USING servo_harvest_back_sec::NUMERIC(4, 1);
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_reverse BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS esp32_last_seen TIMESTAMPTZ;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_last_seen TIMESTAMPTZ;

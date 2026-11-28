@@ -89,8 +89,8 @@ String growlightOffHM = "18:00";
 float harvestTriggerPct = 90.0f;
 int harvestPumpSec = 10;
 int heaterDurationMin = 60;
-int servoHarvestSec = 3;
-int servoHarvestBackSec = 3;
+float servoHarvestSec = 3.0f;
+float servoHarvestBackSec = 3.0f;
 bool servoHarvestReverse = false;
 int servoFeedOpenDeg = 90;
 int servoFeedCloseDeg = 0;
@@ -152,14 +152,25 @@ String supabaseRequest(const String& path, const String& method, const String& b
   return response;
 }
 
+void stopServo360Pin() {
+  if (servoHarvest360.attached()) {
+    servoHarvest360.writeMicroseconds(1500);
+    delay(80);
+    servoHarvest360.detach();
+  }
+  pinMode(18, OUTPUT);
+  digitalWrite(18, LOW); // Pastikan pin tidak floating agar servo 360 tidak jalan sendiri
+}
+
 void runServo360SweepCycle() {
   int fwdUs = servoHarvestReverse ? 1000 : 2000;
   int backUs = servoHarvestReverse ? 2000 : 1000;
-  unsigned long fwdMs = (unsigned long)max(1, servoHarvestSec) * 1000UL;
-  unsigned long backMs = (unsigned long)max(1, servoHarvestBackSec) * 1000UL;
+  unsigned long fwdMs = (unsigned long)(max(0.1f, servoHarvestSec) * 1000.0f);
+  unsigned long backMs = (unsigned long)(max(0.1f, servoHarvestBackSec) * 1000.0f);
 
-  Serial.printf("[SERVO 360] Putar maju (%d us) selama %d detik...\n", fwdUs, servoHarvestSec);
+  Serial.printf("[SERVO 360] Putar maju (%d us) selama %.1f detik...\n", fwdUs, servoHarvestSec);
   actuators[8].state = true;
+  servoHarvest360.setPeriodHertz(50);
   servoHarvest360.attach(18, 500, 2500);
   servoHarvest360.writeMicroseconds(fwdUs);
   delay(fwdMs);
@@ -167,13 +178,11 @@ void runServo360SweepCycle() {
   servoHarvest360.writeMicroseconds(1500);
   delay(250);
 
-  Serial.printf("[SERVO 360] Putar mundur (%d us) selama %d detik...\n", backUs, servoHarvestBackSec);
+  Serial.printf("[SERVO 360] Putar mundur (%d us) selama %.1f detik...\n", backUs, servoHarvestBackSec);
   servoHarvest360.writeMicroseconds(backUs);
   delay(backMs);
 
-  servoHarvest360.writeMicroseconds(1500);
-  delay(100);
-  servoHarvest360.detach(); // Lepas sinyal PWM agar servo 360 berhenti total 100%
+  stopServo360Pin();
   actuators[8].state = false;
   supabaseRequest("/rest/v1/actuator_controls?id=eq.servo_harvest", "PATCH", "{\"state\":false}");
   Serial.println("[SERVO 360] Selesai & panel dikembalikan OFF.");
@@ -208,8 +217,7 @@ void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
           if (on) {
             runServo360SweepCycle();
           } else {
-            servoHarvest360.writeMicroseconds(1500);
-            servoHarvest360.detach();
+            stopServo360Pin();
           }
         }
       } else {
@@ -269,7 +277,7 @@ void updateHarvestStateMachine() {
       phaseStartMs = millis();
     }
   } else if (harvestPhase == HARVEST_SWEEP_FWD) {
-    if (elapsed >= (unsigned long)max(1, servoHarvestSec) * 1000UL) {
+    if (elapsed >= (unsigned long)(max(0.1f, servoHarvestSec) * 1000.0f)) {
       servoHarvest360.writeMicroseconds(1500);
       delay(250);
       int backUs = servoHarvestReverse ? 2000 : 1000;
@@ -278,10 +286,8 @@ void updateHarvestStateMachine() {
       phaseStartMs = millis();
     }
   } else if (harvestPhase == HARVEST_SWEEP_BACK) {
-    if (elapsed >= (unsigned long)max(1, servoHarvestBackSec) * 1000UL) {
-      servoHarvest360.writeMicroseconds(1500);
-      delay(100);
-      servoHarvest360.detach();
+    if (elapsed >= (unsigned long)(max(0.1f, servoHarvestBackSec) * 1000.0f)) {
+      stopServo360Pin();
       actuators[8].state = false;
       supabaseRequest("/rest/v1/actuator_controls?id=eq.servo_harvest", "PATCH", "{\"state\":false}");
       harvestPhase = HARVEST_IDLE;
@@ -431,8 +437,8 @@ void pollCloudState() {
       if (nextMode != opMode) {
         Serial.println("[MODE] Berubah ke: " + nextMode);
       }
-      int prevServoSec = servoHarvestSec;
-      int prevServoBackSec = servoHarvestBackSec;
+      float prevServoSec = servoHarvestSec;
+      float prevServoBackSec = servoHarvestBackSec;
       bool prevRev = servoHarvestReverse;
       int prevPumpSec = harvestPumpSec;
       int prevHeaterMin = heaterDurationMin;
@@ -447,8 +453,8 @@ void pollCloudState() {
       harvestTriggerPct   = (float)(s["harvest_trigger_pct"] | 90.0);
       harvestPumpSec      = max(1, (int)(s["harvest_pump_sec"] | 10));
       heaterDurationMin   = max(1, (int)(s["heater_duration_min"] | 60));
-      servoHarvestSec     = max(1, (int)(s["servo_harvest_sec"] | 3));
-      servoHarvestBackSec = max(1, (int)(s["servo_harvest_back_sec"] | servoHarvestSec));
+      servoHarvestSec     = max(0.1f, (float)(s["servo_harvest_sec"] | 3.0f));
+      servoHarvestBackSec = max(0.1f, (float)(s["servo_harvest_back_sec"] | servoHarvestSec));
       servoHarvestReverse = (bool)(s["servo_harvest_reverse"] | false);
       servoFeedOpenDeg    = constrain((int)(s["servo_feed_open_deg"] | 90), 0, 180);
       servoFeedCloseDeg   = constrain((int)(s["servo_feed_close_deg"] | 0), 0, 180);
@@ -458,11 +464,11 @@ void pollCloudState() {
         servoFeed.write(servoFeedCloseDeg);
       }
 
-      if (prevServoSec != servoHarvestSec || prevServoBackSec != servoHarvestBackSec ||
+      if (fabs(prevServoSec - servoHarvestSec) > 0.05f || fabs(prevServoBackSec - servoHarvestBackSec) > 0.05f ||
           prevRev != servoHarvestReverse || prevPumpSec != harvestPumpSec ||
           prevHeaterMin != heaterDurationMin || prevFeedOpen != servoFeedOpenDeg ||
           prevFeedClose != servoFeedCloseDeg || prevFeedSec != servoFeedSec) {
-        Serial.printf("[SETTINGS] Servo360 Maju=%ds Mundur=%ds Rev=%d | Pakan=%d->%d deg (%ds) | Panen=%ds | Pijar=%dm\n",
+        Serial.printf("[SETTINGS] Servo360 Maju=%.1fs Mundur=%.1fs Rev=%d | Pakan=%d->%d deg (%ds) | Panen=%ds | Pijar=%dm\n",
                       servoHarvestSec, servoHarvestBackSec, servoHarvestReverse ? 1 : 0,
                       servoFeedCloseDeg, servoFeedOpenDeg, servoFeedSec,
                       harvestPumpSec, heaterDurationMin);
@@ -579,8 +585,9 @@ void setup() {
   }
   Serial.println("[INIT] Pin sensor & relay selesai.");
 
-  // Servo 360 dibiarkan detach saat diam agar tidak pernah muter sendiri
-  servoHarvest360.detach();
+  // Pastikan pin GPIO 18 ditarik LOW (tidak floating) saat Servo 360 diam
+  stopServo360Pin();
+  servoFeed.setPeriodHertz(50);
   servoFeed.attach(23, 500, 2500);
   servoFeed.write(servoFeedCloseDeg); // Posisi tutup Servo Pakan SG90
 
