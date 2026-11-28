@@ -1,0 +1,484 @@
+/*
+ * ============================================================================
+ * NutriFlow - Firmware ESP32 Utama (Pinout Final, Harvest FSM & Servo 360)
+ * ============================================================================
+ * Library Arduino IDE:
+ *   1. ArduinoJson (by Benoit Blanchon)
+ *   2. ESP32Servo  (by Kevin Harrington)
+ * Board: ESP32 Dev Module
+ * Catatan: Relay diasumsikan aktif LOW (LOW = ON, HIGH = OFF).
+ *
+ * PEMETAAN PIN FINAL:
+ *   - GPIO 32 : Relay 1 -> Pompa Inflow
+ *   - GPIO 33 : Relay 2 -> Pompa Outflow
+ *   - GPIO 25 : Relay 3 -> Pompa Celup Sirkulasi
+ *   - GPIO 26 : Relay 4 -> Pompa Panen (Wolffia -> Saringan)
+ *   - GPIO 27 : Relay 5 -> Pompa Feed / Pakan
+ *   - GPIO 14 : Relay 6 -> Grow Light LED
+ *   - GPIO 12 : Relay 7 -> Lampu Pijar Pengering
+ *   - GPIO 13 : Aerator Kolam Lele
+ *   - GPIO 18 : Servo 360° PWM Hitam (Penyapu Saringan / Panen)
+ *   - GPIO 23 : Servo Pakan PWM Biru SG90 (Dispenser Pakan)
+ *   - GPIO 19 : Ultrasonic Trigger (HC-SR04)
+ *   - GPIO 21 : Ultrasonic Echo (HC-SR04)
+ *   - GPIO 35 : Sensor Turbidity Optik (Analog ADC1)
+ */
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
+#include <ESP32Servo.h>
+#include <time.h>
+
+// --- Konfigurasi WiFi & Supabase ---
+const char* WIFI_SSID = "GANTI_NAMA_WIFI_ANDA";
+const char* WIFI_PASS = "GANTI_PASSWORD_WIFI_ANDA";
+
+#define USE_STATIC_IP false
+IPAddress local_IP(192, 168, 1, 51);
+IPAddress gateway(192, 168, 1, 1);
+IPAddress subnet(255, 255, 255, 0);
+IPAddress primaryDNS(8, 8, 8, 8);
+
+const String SUPABASE_URL = "https://sdgdcpwfkwmjhxttxfjb.supabase.co";
+const String SUPABASE_ANON_KEY = "sb_publishable_Igvq4nq5i5qQOvLAXqlaRg__5zDI8Wd";
+
+// --- Pin Sensor ---
+#define PIN_TRIG 19
+#define PIN_ECHO 21
+#define PIN_TURB 35
+
+// --- Pemetaan 10 Aktuator (8 Relay/Output + 2 Servo) ---
+struct Actuator {
+  const char* id;
+  int pin;
+  bool isServo;
+  bool state;
+};
+
+Actuator actuators[] = {
+  {"inflow",        32, false, false},
+  {"outflow",       33, false, false},
+  {"circ",          25, false, true},
+  {"harvestpump",   26, false, false},
+  {"feedpump",      27, false, false},
+  {"growlight",     14, false, true},
+  {"heater",        12, false, false},
+  {"aerator",       13, false, true},
+  {"servo_harvest", 18, true,  false}, // Servo 360 Hitam (Stop = 90)
+  {"servo_feed",    23, true,  false}  // Servo SG90 Biru (0 <-> 90)
+};
+const int ACTUATOR_COUNT = sizeof(actuators) / sizeof(actuators[0]);
+
+Servo servoHarvest360;
+Servo servoFeed;
+WebServer server(80);
+
+// --- Pengaturan Sinkronisasi Cloud ---
+String opMode = "auto";
+int sensorIntervalMin = 5;
+String growlightOnHM = "06:00";
+String growlightOffHM = "18:00";
+float harvestTriggerPct = 90.0f;
+int harvestPumpSec = 10;
+int heaterDurationMin = 60;
+int servoHarvestSec = 3;
+bool servoHarvestReverse = false;
+
+// --- State Machine Siklus Panen Otomatis ---
+enum HarvestPhase {
+  HARVEST_IDLE,
+  HARVEST_SUCTION,     // Pompa panen aktif (seluruh pompa lain + growlight WAJIB mati)
+  HARVEST_DRYING,      // Pompa normal & growlight kembali normal + Lampu Pijar ON
+  HARVEST_SWEEP_FWD,   // Servo 360 putar maju menjatuhkan Wolffia kering
+  HARVEST_SWEEP_BACK   // Servo 360 putar balik ke posisi awal
+};
+
+HarvestPhase harvestPhase = HARVEST_IDLE;
+unsigned long phaseStartMs = 0;
+long lastTriggeredScanId = -1;
+
+String lastTriggeredMinute = "";
+unsigned long lastPollMs = 0;
+unsigned long lastSensorMs = 0;
+float lastWaterLevel = 0.0f, lastTurbidity = 0.0f, lastAmmonia = 0.0f;
+
+// --- Header CORS ---
+void sendCorsHeaders() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "*");
+}
+
+String supabaseRequest(const String& path, const String& method, const String& body = "") {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.begin(client, SUPABASE_URL + path);
+  http.addHeader("apikey", SUPABASE_ANON_KEY);
+  http.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
+  http.addHeader("Content-Type", "application/json");
+  if (method == "PATCH") http.addHeader("Prefer", "return=minimal");
+
+  int code = -1;
+  if (method == "POST") code = http.POST(body);
+  else if (method == "PATCH") code = http.PATCH(body);
+  else code = http.GET();
+
+  String response = (code > 0) ? http.getString() : "";
+  http.end();
+  return response;
+}
+
+void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
+  for (int i = 0; i < ACTUATOR_COUNT; i++) {
+    if (strcmp(actuators[i].id, id) == 0) {
+      if (actuators[i].state == on) return;
+      actuators[i].state = on;
+
+      if (actuators[i].isServo) {
+        if (strcmp(id, "servo_feed") == 0) {
+          servoFeed.write(on ? 90 : 0);
+        } else if (strcmp(id, "servo_harvest") == 0) {
+          // Servo 360: 90 = berhenti, 180/0 = putar sesuai arah
+          int dirAngle = servoHarvestReverse ? 0 : 180;
+          servoHarvest360.write(on ? dirAngle : 90);
+        }
+      } else {
+        digitalWrite(actuators[i].pin, on ? LOW : HIGH);
+      }
+
+      if (syncToCloud) {
+        String payload = String("{\"state\":") + (on ? "true" : "false") + "}";
+        supabaseRequest("/rest/v1/actuator_controls?id=eq." + String(id), "PATCH", payload);
+      }
+      break;
+    }
+  }
+}
+
+void runServo360SweepCycle() {
+  int fwdAngle = servoHarvestReverse ? 0 : 180;
+  int backAngle = servoHarvestReverse ? 180 : 0;
+  unsigned long spinMs = (unsigned long)max(1, servoHarvestSec) * 1000UL;
+
+  Serial.printf("[SERVO 360] Putar maju (%d deg) selama %d detik...\n", fwdAngle, servoHarvestSec);
+  setActuatorState("servo_harvest", true, true);
+  servoHarvest360.write(fwdAngle);
+  delay(spinMs);
+
+  servoHarvest360.write(90); // Stop sejenak
+  delay(350);
+
+  Serial.printf("[SERVO 360] Putar balik (%d deg) selama %d detik...\n", backAngle, servoHarvestSec);
+  servoHarvest360.write(backAngle);
+  delay(spinMs);
+
+  servoHarvest360.write(90); // Berhenti penuh
+  setActuatorState("servo_harvest", false, true);
+}
+
+void startHarvestSequence() {
+  if (harvestPhase != HARVEST_IDLE) return;
+  Serial.println("[HARVEST] Memulai siklus panen: semua pompa & growlight dimatikan, pompa panen ON.");
+
+  // Selama pengisapan: seluruh pompa lain + growlight WAJIB mati
+  setActuatorState("inflow", false, true);
+  setActuatorState("outflow", false, true);
+  setActuatorState("circ", false, true);
+  setActuatorState("feedpump", false, true);
+  setActuatorState("growlight", false, true);
+  setActuatorState("harvestpump", true, true);
+
+  harvestPhase = HARVEST_SUCTION;
+  phaseStartMs = millis();
+}
+
+void updateHarvestStateMachine() {
+  if (harvestPhase == HARVEST_IDLE) return;
+  unsigned long elapsed = millis() - phaseStartMs;
+
+  if (harvestPhase == HARVEST_SUCTION) {
+    if (elapsed >= (unsigned long)max(1, harvestPumpSec) * 1000UL) {
+      Serial.println("[HARVEST] Pengisapan selesai -> Pompa normal kembali, Lampu Pijar ON.");
+      setActuatorState("harvestpump", false, true);
+      setActuatorState("circ", true, true);
+      setActuatorState("heater", true, true);
+      harvestPhase = HARVEST_DRYING;
+      phaseStartMs = millis();
+    }
+  } else if (harvestPhase == HARVEST_DRYING) {
+    if (elapsed >= (unsigned long)max(1, heaterDurationMin) * 60000UL) {
+      Serial.println("[HARVEST] Pengeringan selesai -> Lampu Pijar OFF, memicu Servo 360°.");
+      setActuatorState("heater", false, true);
+      int fwdAngle = servoHarvestReverse ? 0 : 180;
+      setActuatorState("servo_harvest", true, true);
+      servoHarvest360.write(fwdAngle);
+      harvestPhase = HARVEST_SWEEP_FWD;
+      phaseStartMs = millis();
+    }
+  } else if (harvestPhase == HARVEST_SWEEP_FWD) {
+    if (elapsed >= (unsigned long)max(1, servoHarvestSec) * 1000UL) {
+      servoHarvest360.write(90);
+      delay(300);
+      int backAngle = servoHarvestReverse ? 180 : 0;
+      servoHarvest360.write(backAngle);
+      harvestPhase = HARVEST_SWEEP_BACK;
+      phaseStartMs = millis();
+    }
+  } else if (harvestPhase == HARVEST_SWEEP_BACK) {
+    if (elapsed >= (unsigned long)max(1, servoHarvestSec) * 1000UL) {
+      servoHarvest360.write(90);
+      setActuatorState("servo_harvest", false, true);
+      harvestPhase = HARVEST_IDLE;
+      Serial.println("[HARVEST] Siklus panen selesai! Kembali ke mode normal.");
+    }
+  }
+}
+
+void handleStatusEndpoint() {
+  sendCorsHeaders();
+  char buf[260];
+  snprintf(
+    buf,
+    sizeof(buf),
+    "{\"status\":\"online\",\"device\":\"esp32_main\",\"ip\":\"%s\",\"mode\":\"%s\","
+    "\"harvest_phase\":%d,\"water_level\":%.1f,\"turbidity\":%.1f,\"ammonia\":%.3f}",
+    WiFi.localIP().toString().c_str(), opMode.c_str(), (int)harvestPhase,
+    lastWaterLevel, lastTurbidity, lastAmmonia
+  );
+  server.send(200, "application/json", buf);
+}
+
+void handleTestServoEndpoint() {
+  sendCorsHeaders();
+  server.send(200, "application/json", "{\"ok\":true,\"message\":\"Servo 360 sweep triggered\"}");
+  runServo360SweepCycle();
+}
+
+void handleTriggerHarvestEndpoint() {
+  sendCorsHeaders();
+  startHarvestSequence();
+  server.send(200, "application/json", "{\"ok\":true,\"message\":\"Harvest sequence started\"}");
+}
+
+float readWaterLevelCm() {
+  digitalWrite(PIN_TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_TRIG, LOW);
+  long duration = pulseIn(PIN_ECHO, HIGH, 30000);
+  float distanceCm = duration * 0.0343f / 2.0f;
+  return max(0.0f, 35.0f - distanceCm);
+}
+
+float readAveragedAdc(int pin) {
+  long sum = 0;
+  for (int i = 0; i < 20; i++) {
+    sum += analogRead(pin);
+    delay(2);
+  }
+  return sum / 20.0f;
+}
+
+void readAndUploadSensors() {
+  float waterLevel = readWaterLevelCm();
+  float turbidity  = max(0.0f, (1.0f - readAveragedAdc(PIN_TURB) / 4095.0f) * 120.0f);
+  // Estimasi Amonia NH3 (ppm) dari korelasi kekeruhan limbah organik
+  float ammonia    = turbidity * 0.0068f;
+
+  lastWaterLevel = waterLevel;
+  lastTurbidity  = turbidity;
+  lastAmmonia    = ammonia;
+
+  char payload[160];
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"water_level\":%.1f,\"turbidity\":%.1f,\"ammonia\":%.3f}",
+    waterLevel, turbidity, ammonia
+  );
+
+  supabaseRequest("/rest/v1/sensor_logs", "POST", payload);
+  Serial.printf("[SENSOR] Air=%.1fcm Turb=%.1fNTU Est.NH3=%.3fppm\n",
+                waterLevel, turbidity, ammonia);
+
+  // Jika tidak sedang fase pengisapan pompa panen, jalankan kontrol level air & aerator otomatis
+  if (opMode == "auto" && harvestPhase != HARVEST_SUCTION) {
+    bool needInflow  = waterLevel < 18.0f;
+    bool needOutflow = (waterLevel > 28.0f) || (ammonia > 0.50f);
+    setActuatorState("inflow", needInflow, true);
+    setActuatorState("outflow", needOutflow, true);
+    setActuatorState("circ", true, true);
+    setActuatorState("aerator", true, true);
+  }
+}
+
+void triggerFeedingCycle(int durationSec) {
+  if (harvestPhase == HARVEST_SUCTION) return;
+  Serial.printf("[PAKAN] Servo pakan (GPIO 23) + Pompa Feed (GPIO 27) aktif %d detik\n", durationSec);
+  setActuatorState("servo_feed", true, true);
+  setActuatorState("feedpump", true, true);
+  delay((unsigned long)max(1, durationSec) * 1000UL);
+  setActuatorState("feedpump", false, true);
+  setActuatorState("servo_feed", false, true);
+}
+
+int hmToMinutes(const String& hm) {
+  if (hm.length() < 5) return 0;
+  return hm.substring(0, 2).toInt() * 60 + hm.substring(3, 5).toInt();
+}
+
+void pollCloudState() {
+  // 1. Ambil seluruh konfigurasi settings dari Supabase
+  String settingsJson = supabaseRequest(
+    "/rest/v1/settings?id=eq.1&select=mode,sensor_interval_min,growlight_on,growlight_off,"
+    "harvest_trigger_pct,harvest_pump_sec,heater_duration_min,servo_harvest_sec,servo_harvest_reverse",
+    "GET"
+  );
+  if (settingsJson.length() > 2) {
+    StaticJsonDocument<512> doc;
+    if (!deserializeJson(doc, settingsJson) && doc.size() > 0) {
+      JsonObject s = doc[0];
+      opMode              = s["mode"] | "auto";
+      sensorIntervalMin   = max(1, (int)(s["sensor_interval_min"] | 5));
+      growlightOnHM       = s["growlight_on"] | "06:00";
+      growlightOffHM      = s["growlight_off"] | "18:00";
+      harvestTriggerPct   = (float)(s["harvest_trigger_pct"] | 90.0);
+      harvestPumpSec      = max(1, (int)(s["harvest_pump_sec"] | 10));
+      heaterDurationMin   = max(1, (int)(s["heater_duration_min"] | 60));
+      servoHarvestSec     = max(1, (int)(s["servo_harvest_sec"] | 3));
+      servoHarvestReverse = (bool)(s["servo_harvest_reverse"] | false);
+    }
+  }
+
+  // 2. Mode Manual: Sinkronisasi status 10 aktuator dari Dashboard
+  if (opMode == "manual") {
+    String actJson = supabaseRequest("/rest/v1/actuator_controls?select=id,state", "GET");
+    if (actJson.length() > 2) {
+      DynamicJsonDocument doc(2048);
+      if (!deserializeJson(doc, actJson)) {
+        for (JsonObject row : doc.as<JsonArray>()) {
+          setActuatorState(row["id"], row["state"], false);
+        }
+      }
+    }
+    return;
+  }
+
+  // 3. Mode Otomatis: Cek Jadwal Growlight & Jadwal Pakan
+  struct tm timeinfo;
+  if (getLocalTime(&timeinfo) && harvestPhase != HARVEST_SUCTION) {
+    char currentHM[6];
+    strftime(currentHM, sizeof(currentHM), "%H:%M", &timeinfo);
+
+    int nowMin = timeinfo.tm_hour * 60 + timeinfo.tm_min;
+    int onMin  = hmToMinutes(growlightOnHM);
+    int offMin = hmToMinutes(growlightOffHM);
+    bool glowOn = (onMin <= offMin) ? (nowMin >= onMin && nowMin < offMin)
+                                    : (nowMin >= onMin || nowMin < offMin);
+    setActuatorState("growlight", glowOn, true);
+
+    if (lastTriggeredMinute != String(currentHM)) {
+      String schedJson = supabaseRequest("/rest/v1/schedules?enabled=eq.true&select=feed_time,duration_sec", "GET");
+      if (schedJson.length() > 2) {
+        DynamicJsonDocument sDoc(1024);
+        if (!deserializeJson(sDoc, schedJson)) {
+          for (JsonObject row : sDoc.as<JsonArray>()) {
+            const char* ft = row["feed_time"] | "";
+            if (strcmp(ft, currentHM) == 0) {
+              lastTriggeredMinute = String(currentHM);
+              int dur = row["duration_sec"] | 5;
+              triggerFeedingCycle(dur);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Cek hasil scan Wolffia terbaru -> trigger siklus panen otomatis jika >= harvestTriggerPct
+  if (harvestPhase == HARVEST_IDLE) {
+    String scanJson = supabaseRequest("/rest/v1/wolffia_scans?select=id,harvest_pct&order=created_at.desc&limit=1", "GET");
+    if (scanJson.length() > 2) {
+      StaticJsonDocument<256> sDoc;
+      if (!deserializeJson(sDoc, scanJson) && sDoc.size() > 0) {
+        long scanId = sDoc[0]["id"] | -1;
+        float pct = sDoc[0]["harvest_pct"] | 0.0f;
+        if (scanId > 0 && scanId != lastTriggeredScanId && pct >= harvestTriggerPct) {
+          lastTriggeredScanId = scanId;
+          Serial.printf("[AUTO HARVEST] Kepadatan %.1f%% >= %.1f%%!\n", pct, harvestTriggerPct);
+          startHarvestSequence();
+        }
+      }
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_TRIG, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+
+  for (int i = 0; i < ACTUATOR_COUNT; i++) {
+    if (!actuators[i].isServo) {
+      pinMode(actuators[i].pin, OUTPUT);
+      digitalWrite(actuators[i].pin, actuators[i].state ? LOW : HIGH);
+    }
+  }
+
+  servoHarvest360.attach(18);
+  servoFeed.attach(23);
+  servoHarvest360.write(90); // 90 = posisi diam Servo 360
+  servoFeed.write(0);        // 0 = posisi tutup Servo Pakan SG90
+
+  if (USE_STATIC_IP) {
+    WiFi.config(local_IP, gateway, subnet, primaryDNS);
+  }
+
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("Menghubungkan WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(400);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi Terhubung! IP ESP32: " + WiFi.localIP().toString());
+
+  server.on("/status", HTTP_GET, handleStatusEndpoint);
+  server.on("/status", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
+  server.on("/test-servo", HTTP_GET, handleTestServoEndpoint);
+  server.on("/test-servo", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
+  server.on("/trigger-harvest", HTTP_GET, handleTriggerHarvestEndpoint);
+  server.on("/trigger-harvest", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
+  server.begin();
+
+  configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com");
+  readAndUploadSensors();
+  pollCloudState();
+}
+
+void loop() {
+  server.handleClient();
+  updateHarvestStateMachine();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+    delay(1000);
+    return;
+  }
+
+  unsigned long now = millis();
+  if (now - lastPollMs >= 3000UL) {
+    lastPollMs = now;
+    pollCloudState();
+  }
+
+  if (now - lastSensorMs >= (unsigned long)sensorIntervalMin * 60000UL) {
+    lastSensorMs = now;
+    readAndUploadSensors();
+  }
+}
