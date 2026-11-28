@@ -225,6 +225,12 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
       );
       return;
     }
+    // Kirim langsung lewat LAN (instan) + sinkronkan ke Supabase Cloud
+    if (deviceIps?.esp32MainIp) {
+      fetch(`${deviceIps.esp32MainIp}/actuator?id=${encodeURIComponent(id)}&state=${nextState ? 1 : 0}`).catch(
+        () => {}
+      );
+    }
     await updateActuatorState(id, nextState);
     await loadSupabaseData();
   };
@@ -233,6 +239,9 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
     if (isDemo) {
       setSettings((prev) => ({ ...prev, ...nextSettings }));
       return;
+    }
+    if (deviceIps?.esp32MainIp && nextSettings?.mode) {
+      fetch(`${deviceIps.esp32MainIp}/mode?value=${encodeURIComponent(nextSettings.mode)}`).catch(() => {});
     }
     await updateSystemSettings(nextSettings);
     await loadSupabaseData();

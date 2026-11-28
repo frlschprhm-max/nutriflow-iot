@@ -279,6 +279,29 @@ void handleTriggerHarvestEndpoint() {
   server.send(200, "application/json", "{\"ok\":true,\"message\":\"Harvest sequence started\"}");
 }
 
+void handleActuatorEndpoint() {
+  sendCorsHeaders();
+  if (!server.hasArg("id") || !server.hasArg("state")) {
+    server.send(400, "application/json", "{\"error\":\"Missing id or state\"}");
+    return;
+  }
+  String id = server.arg("id");
+  bool on = (server.arg("state") == "1" || server.arg("state") == "true");
+  opMode = "manual";
+  setActuatorState(id.c_str(), on, false);
+  Serial.printf("[LAN CMD] %s -> %s\n", id.c_str(), on ? "ON" : "OFF");
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleModeEndpoint() {
+  sendCorsHeaders();
+  if (server.hasArg("value")) {
+    opMode = server.arg("value");
+    Serial.println("[LAN MODE] -> " + opMode);
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
 float readWaterLevelCm() {
   digitalWrite(PIN_TRIG, LOW);
   delayMicroseconds(2);
@@ -348,26 +371,39 @@ int hmToMinutes(const String& hm) {
 }
 
 void pollCloudState() {
+  static unsigned long lastHeartbeatMs = 0;
   // 1. Ambil seluruh konfigurasi settings dari Supabase (pakai select=* agar tetap aman walau kolom baru belum dibuat)
   String settingsJson = supabaseRequest("/rest/v1/settings?id=eq.1&select=*", "GET");
   if (settingsJson.length() > 2) {
-    StaticJsonDocument<768> doc;
-    if (!deserializeJson(doc, settingsJson) && doc.is<JsonArray>() && doc.size() > 0) {
+    DynamicJsonDocument doc(2048);
+    DeserializationError err = deserializeJson(doc, settingsJson);
+    if (err) {
+      Serial.printf("[JSON ERR settings] %s | raw=%s\n", err.c_str(), settingsJson.c_str());
+    } else if (doc.is<JsonArray>() && doc.size() > 0) {
       JsonObject s = doc[0];
-      String nextMode     = s["mode"] | "auto";
+      String nextMode     = String((const char*)(s["mode"] | "auto"));
       if (nextMode != opMode) {
         Serial.println("[MODE] Berubah ke: " + nextMode);
       }
       opMode              = nextMode;
       sensorIntervalMin   = max(1, (int)(s["sensor_interval_min"] | 5));
-      growlightOnHM       = s["growlight_on"] | "06:00";
-      growlightOffHM      = s["growlight_off"] | "18:00";
+      growlightOnHM       = String((const char*)(s["growlight_on"] | "06:00"));
+      growlightOffHM      = String((const char*)(s["growlight_off"] | "18:00"));
       harvestTriggerPct   = (float)(s["harvest_trigger_pct"] | 90.0);
       harvestPumpSec      = max(1, (int)(s["harvest_pump_sec"] | 10));
       heaterDurationMin   = max(1, (int)(s["heater_duration_min"] | 60));
       servoHarvestSec     = max(1, (int)(s["servo_harvest_sec"] | 3));
       servoHarvestReverse = (bool)(s["servo_harvest_reverse"] | false);
+    } else {
+      Serial.println("[POLL] Tabel settings kosong atau bukan array: " + settingsJson);
     }
+  } else {
+    Serial.println("[POLL] settingsJson kosong: " + settingsJson);
+  }
+
+  if (millis() - lastHeartbeatMs > 15000UL) {
+    lastHeartbeatMs = millis();
+    Serial.printf("[HEARTBEAT] Mode=%s | IP=%s\n", opMode.c_str(), WiFi.localIP().toString().c_str());
   }
 
   // 2. Mode Manual: Sinkronisasi status 10 aktuator dari Dashboard
@@ -375,7 +411,10 @@ void pollCloudState() {
     String actJson = supabaseRequest("/rest/v1/actuator_controls?select=id,state", "GET");
     if (actJson.length() > 2) {
       DynamicJsonDocument doc(2048);
-      if (!deserializeJson(doc, actJson) && doc.is<JsonArray>()) {
+      DeserializationError err = deserializeJson(doc, actJson);
+      if (err) {
+        Serial.printf("[JSON ERR actuators] %s\n", err.c_str());
+      } else if (doc.is<JsonArray>()) {
         for (JsonObject row : doc.as<JsonArray>()) {
           const char* id = row["id"] | "";
           bool st = row["state"] | false;
@@ -482,6 +521,10 @@ void setup() {
   server.on("/test-servo", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
   server.on("/trigger-harvest", HTTP_GET, handleTriggerHarvestEndpoint);
   server.on("/trigger-harvest", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
+  server.on("/actuator", HTTP_GET, handleActuatorEndpoint);
+  server.on("/actuator", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
+  server.on("/mode", HTTP_GET, handleModeEndpoint);
+  server.on("/mode", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
   server.begin();
 
   configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com");
