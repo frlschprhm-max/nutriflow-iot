@@ -79,17 +79,52 @@ void initCamera() {
   config.pin_reset    = -1;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size   = FRAMESIZE_QVGA; // 320x240
-  config.jpeg_quality = 12;
-  config.fb_count     = 1;
-  config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  if (psramFound()) {
+    config.frame_size   = FRAMESIZE_QVGA; // 320x240 tajam dengan PSRAM
+    config.jpeg_quality = 10;
+    config.fb_location  = CAMERA_FB_IN_PSRAM;
+  } else {
+    config.frame_size   = FRAMESIZE_QQVGA; // 160x120 muat di DRAM tanpa PSRAM
+    config.jpeg_quality = 12;
+    config.fb_location  = CAMERA_FB_IN_DRAM;
+  }
+  config.fb_count = 1;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("[CAM ERR] Gagal inisialisasi kamera: 0x%x\n", err);
   } else {
-    Serial.printf("[CAM INIT] Kamera siap! PSRAM=%s\n", psramFound() ? "ADA" : "TIDAK ADA");
+    sensor_t* s = esp_camera_sensor_get();
+    if (s) {
+      s->set_brightness(s, 1);     // Sedikit lebih terang
+      s->set_contrast(s, 1);       // Kontras tajam
+      s->set_saturation(s, 1);     // Warna hijau Wolffia lebih jelas
+      s->set_whitebal(s, 1);
+      s->set_awb_gain(s, 1);
+      s->set_exposure_ctrl(s, 1);
+      s->set_aec2(s, 1);           // Auto Exposure lebih akurat dengan flash
+      s->set_ae_level(s, 1);
+      s->set_gain_ctrl(s, 1);
+    }
+    Serial.printf("[CAM INIT] Kamera siap! PSRAM=%s\n", psramFound() ? "ADA" : "TIDAK ADA (Mode QQVGA)");
   }
+}
+
+// Ambil frame bersih setelah flash menyala dan buang 2 frame lama (agar tidak gelap/buram)
+camera_fb_t* captureBrightFrame() {
+  digitalWrite(FLASH_LED_PIN, HIGH);
+  delay(850); // Biarkan LED flash & Auto Exposure (AEC/AWB) stabil
+
+  for (int i = 0; i < 2; i++) {
+    camera_fb_t* dummy = esp_camera_fb_get();
+    if (dummy) esp_camera_fb_return(dummy);
+    delay(80);
+  }
+
+  camera_fb_t* fb = esp_camera_fb_get();
+  delay(350); // Tahan flash sesaat setelah shutter selesai
+  digitalWrite(FLASH_LED_PIN, LOW);
+  return fb;
 }
 
 // Implementasi Algoritma Excess Green Index: ExG = 2G - R - B
@@ -267,14 +302,13 @@ void patchCamCloudFields(const String& jsonBody) {
 }
 
 void takeAndUploadPhoto() {
-  digitalWrite(FLASH_LED_PIN, HIGH);
-  delay(220);
-  camera_fb_t* fb = esp_camera_fb_get();
-  digitalWrite(FLASH_LED_PIN, LOW);
+  camera_fb_t* fb = captureBrightFrame();
   if (fb) {
     lastMetrics = analyzeWolffiaExG(fb);
     uploadScanToSupabase(fb, lastMetrics);
     esp_camera_fb_return(fb);
+  } else {
+    Serial.println("[CAM ERR] Gagal mengambil frame kamera.");
   }
 }
 
@@ -282,10 +316,7 @@ void handleCaptureNow() {
   addCorsHeaders();
   fetchScheduleAndCheckRemoteCapture();
 
-  digitalWrite(FLASH_LED_PIN, HIGH);
-  delay(220);
-  camera_fb_t* fb = esp_camera_fb_get();
-  digitalWrite(FLASH_LED_PIN, LOW);
+  camera_fb_t* fb = captureBrightFrame();
 
   if (!fb) {
     server.send(500, "application/json", "{\"error\":\"Camera capture failed\"}");
@@ -393,8 +424,8 @@ void loop() {
 
   unsigned long now = millis();
 
-  // Cek perintah capture jarak jauh dari Cloud & kirim status online setiap 12 detik
-  if (now - lastCloudPollMs >= 4000UL) {
+  // Cek perintah capture jarak jauh dari Cloud setiap 2.5 detik agar respons cepat
+  if (now - lastCloudPollMs >= 2500UL) {
     lastCloudPollMs = now;
     bool remoteReq = fetchScheduleAndCheckRemoteCapture();
     if (remoteReq) {

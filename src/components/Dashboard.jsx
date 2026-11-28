@@ -312,12 +312,13 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
 
     const camIp = deviceIps.esp32CamIp;
     const prevTopId = scans[0]?.id;
+    const useCloudDirect = deviceStatus?.cam?.label === 'Online (Cloud)';
 
-    // 1. Coba panggil langsung lewat LAN (cepat bila di localhost/LAN yang sama)
-    if (camIp) {
+    // 1. Coba panggil langsung lewat LAN hanya jika tidak sedang dalam mode Cloud-only
+    if (camIp && !useCloudDirect) {
       try {
         const ctrl = new AbortController();
-        const timeout = setTimeout(() => ctrl.abort(), 3500);
+        const timeout = setTimeout(() => ctrl.abort(), 2200);
         const res = await fetch(`${camIp}/capture?t=${Date.now()}`, { signal: ctrl.signal });
         clearTimeout(timeout);
 
@@ -360,10 +361,10 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
       }
     }
 
-    // 2. Fallback Cloud Remote Capture via Supabase (bekerja dari Vercel HTTPS & beda jaringan!)
+    // 2. Cloud Remote Capture via Supabase (tunggu hingga 28 detik agar flash + upload selesai tuntas)
     await requestRemoteCamCapture();
-    for (let i = 0; i < 6; i++) {
-      await new Promise((r) => setTimeout(r, 2500));
+    for (let i = 0; i < 14; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
       const latestData = await fetchDashboardData();
       if (latestData.scans.length > 0 && latestData.scans[0].id !== prevTopId) {
         setScans(latestData.scans);
@@ -371,7 +372,7 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
       }
     }
     throw new Error(
-      'Permintaan foto telah dikirim ke Cloud, namun ESP32-CAM belum mengunggah foto baru (cek Serial Monitor).'
+      'Waktu tunggu habis (28 dtk). Cek apakah ESP32-CAM terhubung WiFi & Serial Monitor tidak error.'
     );
   };
 
