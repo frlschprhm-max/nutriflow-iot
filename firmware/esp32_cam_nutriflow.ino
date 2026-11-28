@@ -191,6 +191,7 @@ void addCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "*");
+  server.sendHeader("Access-Control-Allow-Private-Network", "true");
   server.sendHeader("Access-Control-Expose-Headers", "X-ExG-Score, X-Harvest-Pct, X-Health-Pct, X-Harvest-Status");
 }
 

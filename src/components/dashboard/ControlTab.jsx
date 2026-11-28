@@ -37,25 +37,31 @@ function getActuatorIcon(dev) {
 function StatusPill({ status, onRefresh }) {
   const online = Boolean(status?.online);
   return (
-    <div className="flex items-center gap-1.5">
-      <span
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-          online
-            ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.25)]'
-            : 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-        }`}
-      >
-        {online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-        {status?.label || 'Mengecek...'}
-      </span>
-      <button
-        type="button"
-        onClick={onRefresh}
-        title="Cek ulang koneksi"
-        className="rounded-lg border border-white/15 bg-white/5 p-1 text-slate-300 hover:border-[#7cf5c8]/50 hover:text-white"
-      >
-        <RefreshCw className="h-3 w-3" />
-      </button>
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex items-center gap-1.5">
+        <span
+          title={status?.detail || ''}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+            online
+              ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.25)]'
+              : 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+          }`}
+        >
+          {online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+          {status?.label || 'Mengecek...'}
+        </span>
+        <button
+          type="button"
+          onClick={onRefresh}
+          title="Cek ulang koneksi"
+          className="rounded-lg border border-white/15 bg-white/5 p-1 text-slate-300 hover:border-[#7cf5c8]/50 hover:text-white"
+        >
+          <RefreshCw className="h-3 w-3" />
+        </button>
+      </div>
+      {status?.detail && (
+        <span className="text-[10px] text-slate-400">{status.detail}</span>
+      )}
     </div>
   );
 }

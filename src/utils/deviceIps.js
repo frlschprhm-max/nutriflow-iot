@@ -41,7 +41,7 @@ export function saveDeviceIps({ esp32CamIp, esp32MainIp }) {
   };
 }
 
-export async function checkDeviceOnline(baseUrl, timeoutMs = 3000) {
+export async function checkDeviceOnline(baseUrl, timeoutMs = 5500) {
   const url = normalizeDeviceUrl(baseUrl);
   if (!url) {
     return { online: false, label: 'IP Kosong', detail: 'Masukkan IP perangkat' };
@@ -70,10 +70,16 @@ export async function checkDeviceOnline(baseUrl, timeoutMs = 3000) {
     return { online: false, label: `Offline (HTTP ${res.status})`, detail: 'Cek endpoint' };
   } catch {
     clearTimeout(timer);
+    const isHttpsPage =
+      typeof window !== 'undefined' &&
+      window.location?.protocol === 'https:' &&
+      url.startsWith('http://');
     return {
       online: false,
       label: 'Offline',
-      detail: 'Tidak terjangkau di LAN',
+      detail: isHttpsPage
+        ? 'Diblokir HTTPS (Izinkan Insecure Content)'
+        : 'Tidak terjangkau di LAN',
     };
   }
 }

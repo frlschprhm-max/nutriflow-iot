@@ -86,13 +86,33 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
   const refreshDeviceStatus = useCallback(
     async (ipsOverride = null) => {
       const target = ipsOverride || deviceIps;
-      const [cam, main] = await Promise.all([
+      const [camLan, mainLan] = await Promise.all([
         checkDeviceOnline(target.esp32CamIp),
         checkDeviceOnline(target.esp32MainIp),
       ]);
-      setDeviceStatus({ cam, main });
+
+      const nowMs = Date.now();
+      const recentThresholdMs = 15 * 60 * 1000;
+      const lastSensorTs = !isDemo && sensors[0]?.created_at ? new Date(sensors[0].created_at).getTime() : 0;
+      const lastScanTs = !isDemo && scans[0]?.created_at ? new Date(scans[0].created_at).getTime() : 0;
+
+      const mainStatus =
+        mainLan.online
+          ? mainLan
+          : lastSensorTs && nowMs - lastSensorTs < recentThresholdMs
+          ? { online: true, label: 'Online (Cloud)', detail: 'Data sensor aktif' }
+          : mainLan;
+
+      const camStatus =
+        camLan.online
+          ? camLan
+          : lastScanTs && nowMs - lastScanTs < recentThresholdMs
+          ? { online: true, label: 'Online (Cloud)', detail: 'Foto scan aktif' }
+          : camLan;
+
+      setDeviceStatus({ cam: camStatus, main: mainStatus });
     },
-    [deviceIps]
+    [deviceIps, isDemo, sensors, scans]
   );
 
   useEffect(() => {

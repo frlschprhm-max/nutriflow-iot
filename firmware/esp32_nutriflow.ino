@@ -6,7 +6,7 @@
  *   1. ArduinoJson (by Benoit Blanchon)
  *   2. ESP32Servo  (by Kevin Harrington)
  * Board: ESP32 Dev Module
- * Catatan: Relay diasumsikan aktif LOW (LOW = ON, HIGH = OFF).
+ * Catatan: Relay diset aktif HIGH (HIGH = ON, LOW = OFF). Ubah RELAY_ACTIVE_LOW ke true jika modul relay Anda aktif LOW.
  *
  * PEMETAAN PIN FINAL:
  *   - GPIO 32 : Relay 1 -> Pompa Inflow
@@ -44,6 +44,11 @@ IPAddress primaryDNS(8, 8, 8, 8);
 
 const String SUPABASE_URL = "https://sdgdcpwfkwmjhxttxfjb.supabase.co";
 const String SUPABASE_ANON_KEY = "sb_publishable_Igvq4nq5i5qQOvLAXqlaRg__5zDI8Wd";
+
+// --- Pengaturan Logika Relay (false = Aktif HIGH, true = Aktif LOW) ---
+#define RELAY_ACTIVE_LOW false
+#define RELAY_ON  (RELAY_ACTIVE_LOW ? LOW : HIGH)
+#define RELAY_OFF (RELAY_ACTIVE_LOW ? HIGH : LOW)
 
 // --- Pin Sensor ---
 #define PIN_TRIG 19
@@ -105,17 +110,20 @@ unsigned long lastPollMs = 0;
 unsigned long lastSensorMs = 0;
 float lastWaterLevel = 0.0f, lastTurbidity = 0.0f, lastAmmonia = 0.0f;
 
-// --- Header CORS ---
+// --- Header CORS + Private Network Access ---
 void sendCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "*");
+  server.sendHeader("Access-Control-Allow-Private-Network", "true");
 }
 
 String supabaseRequest(const String& path, const String& method, const String& body = "") {
+  server.handleClient();
   WiFiClientSecure client;
   client.setInsecure();
   HTTPClient http;
+  http.setTimeout(4000);
   http.begin(client, SUPABASE_URL + path);
   http.addHeader("apikey", SUPABASE_ANON_KEY);
   http.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
@@ -129,6 +137,7 @@ String supabaseRequest(const String& path, const String& method, const String& b
 
   String response = (code > 0) ? http.getString() : "";
   http.end();
+  server.handleClient();
   return response;
 }
 
@@ -147,7 +156,7 @@ void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
           servoHarvest360.write(on ? dirAngle : 90);
         }
       } else {
-        digitalWrite(actuators[i].pin, on ? LOW : HIGH);
+        digitalWrite(actuators[i].pin, on ? RELAY_ON : RELAY_OFF);
       }
 
       if (syncToCloud) {
@@ -369,9 +378,9 @@ void pollCloudState() {
     return;
   }
 
-  // 3. Mode Otomatis: Cek Jadwal Growlight & Jadwal Pakan
+  // 3. Mode Otomatis: Cek Jadwal Growlight & Jadwal Pakan (timeout 10ms agar tidak memblokir web server!)
   struct tm timeinfo;
-  if (getLocalTime(&timeinfo) && harvestPhase != HARVEST_SUCTION) {
+  if (getLocalTime(&timeinfo, 10) && harvestPhase != HARVEST_SUCTION) {
     char currentHM[6];
     strftime(currentHM, sizeof(currentHM), "%H:%M", &timeinfo);
 
@@ -431,7 +440,7 @@ void setup() {
   for (int i = 0; i < ACTUATOR_COUNT; i++) {
     if (!actuators[i].isServo) {
       pinMode(actuators[i].pin, OUTPUT);
-      digitalWrite(actuators[i].pin, actuators[i].state ? LOW : HIGH);
+      digitalWrite(actuators[i].pin, actuators[i].state ? RELAY_ON : RELAY_OFF);
     }
   }
   Serial.println("[INIT] Pin sensor & relay selesai.");
