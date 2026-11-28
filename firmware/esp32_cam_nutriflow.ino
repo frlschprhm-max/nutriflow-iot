@@ -93,6 +93,7 @@ void initCamera() {
 }
 
 // Implementasi Algoritma Excess Green Index: ExG = 2G - R - B
+
 ExgMetrics analyzeWolffiaExG(camera_fb_t* fb) {
   ExgMetrics m = {0, 0, 0, 0, 0, 0, 0, "MASA TUMBUH"};
   size_t rgbBytes = (size_t)fb->width * fb->height * 3;
@@ -152,24 +153,37 @@ ExgMetrics analyzeWolffiaExG(camera_fb_t* fb) {
 
 void uploadScanToSupabase(camera_fb_t* fb, const ExgMetrics& m) {
   String fileName = "wolffia_" + String(millis()) + ".jpg";
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setHandshakeTimeout(6);
-  client.setTimeout(6);
-
-  HTTPClient uploadHttp;
-  uploadHttp.setTimeout(6000);
-  uploadHttp.setReuse(false);
   String uploadUrl = SUPABASE_URL + "/storage/v1/object/" + STORAGE_BUCKET + "/" + fileName;
-  uploadHttp.begin(client, uploadUrl);
-  uploadHttp.addHeader("apikey", SUPABASE_ANON_KEY);
-  uploadHttp.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
-  uploadHttp.addHeader("Content-Type", "image/jpeg");
-  int uploadCode = uploadHttp.POST(fb->buf, fb->len);
-  uploadHttp.end();
+  int uploadCode = -1;
+
+  for (int attempt = 1; attempt <= 2; attempt++) {
+    server.handleClient();
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setHandshakeTimeout(15);
+    client.setTimeout(15);
+
+    HTTPClient uploadHttp;
+    uploadHttp.setTimeout(15000);
+    uploadHttp.setReuse(false);
+    if (uploadHttp.begin(client, uploadUrl)) {
+      uploadHttp.addHeader("apikey", SUPABASE_ANON_KEY);
+      uploadHttp.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
+      uploadHttp.addHeader("Content-Type", "image/jpeg");
+      uploadCode = uploadHttp.POST(fb->buf, fb->len);
+      if (uploadCode != 200 && uploadCode != 201) {
+        Serial.printf("[CAM] Percobaan %d upload gagal HTTP %d (%s)\n",
+                      attempt, uploadCode, uploadHttp.errorToString(uploadCode).c_str());
+      }
+      uploadHttp.end();
+    } else {
+      Serial.println("[CAM] Gagal memulai koneksi HTTPS ke Storage.");
+    }
+    if (uploadCode == 200 || uploadCode == 201) break;
+    delay(800);
+  }
 
   if (uploadCode != 200 && uploadCode != 201) {
-    Serial.printf("[CAM] Upload Storage gagal HTTP %d\n", uploadCode);
     return;
   }
 
@@ -187,10 +201,10 @@ void uploadScanToSupabase(camera_fb_t* fb, const ExgMetrics& m) {
 
   WiFiClientSecure dbClient;
   dbClient.setInsecure();
-  dbClient.setHandshakeTimeout(6);
-  dbClient.setTimeout(6);
+  dbClient.setHandshakeTimeout(15);
+  dbClient.setTimeout(15);
   HTTPClient dbHttp;
-  dbHttp.setTimeout(6000);
+  dbHttp.setTimeout(15000);
   dbHttp.setReuse(false);
   dbHttp.begin(dbClient, SUPABASE_URL + "/rest/v1/wolffia_scans");
   dbHttp.addHeader("apikey", SUPABASE_ANON_KEY);
@@ -210,27 +224,63 @@ void addCorsHeaders() {
   server.sendHeader("Access-Control-Expose-Headers", "X-ExG-Score, X-Harvest-Pct, X-Health-Pct, X-Harvest-Status");
 }
 
-void fetchScheduleFromCloud() {
+bool fetchScheduleAndCheckRemoteCapture() {
+  bool remoteRequested = false;
   WiFiClientSecure client;
   client.setInsecure();
+  client.setHandshakeTimeout(12);
+  client.setTimeout(12);
   HTTPClient http;
-  http.begin(client, SUPABASE_URL + "/rest/v1/settings?select=photo_per_day,harvest_trigger_pct&id=eq.1");
+  http.setTimeout(10000);
+  http.setReuse(false);
+  http.begin(client, SUPABASE_URL + "/rest/v1/settings?select=*&id=eq.1");
   http.addHeader("apikey", SUPABASE_ANON_KEY);
   http.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
 
   if (http.GET() == 200) {
-    StaticJsonDocument<256> doc;
-    if (!deserializeJson(doc, http.getString()) && doc.size() > 0) {
-      photosPerDay = max(1, (int)(doc[0]["photo_per_day"] | 6));
+    DynamicJsonDocument doc(1536);
+    if (!deserializeJson(doc, http.getString()) && doc.is<JsonArray>() && doc.size() > 0) {
+      photosPerDay        = max(1, (int)(doc[0]["photo_per_day"] | 6));
       harvestThresholdPct = (float)(doc[0]["harvest_trigger_pct"] | 90.0);
+      remoteRequested     = (bool)(doc[0]["cam_capture_requested"] | false);
     }
   }
   http.end();
+  return remoteRequested;
+}
+
+void patchCamCloudFields(const String& jsonBody) {
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setHandshakeTimeout(12);
+  client.setTimeout(12);
+  HTTPClient http;
+  http.setTimeout(10000);
+  http.setReuse(false);
+  http.begin(client, SUPABASE_URL + "/rest/v1/settings?id=eq.1");
+  http.addHeader("apikey", SUPABASE_ANON_KEY);
+  http.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Prefer", "return=minimal");
+  http.PATCH(jsonBody);
+  http.end();
+}
+
+void takeAndUploadPhoto() {
+  digitalWrite(FLASH_LED_PIN, HIGH);
+  delay(220);
+  camera_fb_t* fb = esp_camera_fb_get();
+  digitalWrite(FLASH_LED_PIN, LOW);
+  if (fb) {
+    lastMetrics = analyzeWolffiaExG(fb);
+    uploadScanToSupabase(fb, lastMetrics);
+    esp_camera_fb_return(fb);
+  }
 }
 
 void handleCaptureNow() {
   addCorsHeaders();
-  fetchScheduleFromCloud();
+  fetchScheduleAndCheckRemoteCapture();
 
   digitalWrite(FLASH_LED_PIN, HIGH);
   delay(220);
@@ -330,6 +380,7 @@ void setup() {
 
 bool initialCamCaptureDone = false;
 unsigned long lastCamHeartbeatMs = 0;
+unsigned long lastCloudPollMs = 0;
 
 void loop() {
   server.handleClient();
@@ -340,41 +391,36 @@ void loop() {
     return;
   }
 
-  if (millis() - lastCamHeartbeatMs > 8000UL) {
-    lastCamHeartbeatMs = millis();
+  unsigned long now = millis();
+
+  // Cek perintah capture jarak jauh dari Cloud & kirim status online setiap 12 detik
+  if (now - lastCloudPollMs >= 4000UL) {
+    lastCloudPollMs = now;
+    bool remoteReq = fetchScheduleAndCheckRemoteCapture();
+    if (remoteReq) {
+      Serial.println("[CAM CLOUD] Perintah Ambil Foto Sekarang diterima via Supabase!");
+      patchCamCloudFields("{\"cam_capture_requested\":false,\"cam_last_seen\":\"now\"}");
+      takeAndUploadPhoto();
+    }
+  }
+
+  if (now - lastCamHeartbeatMs > 12000UL) {
+    lastCamHeartbeatMs = now;
+    patchCamCloudFields("{\"cam_last_seen\":\"now\"}");
     Serial.printf("[CAM HEARTBEAT] IP=%s | RSSI=%d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
   }
 
-  // Ambil 1 foto awal setelah boot agar status & galeri langsung terisi
-  if (!initialCamCaptureDone && millis() > 4000UL) {
+  // Ambil 1 foto awal setelah WiFi stabil (~7 detik)
+  if (!initialCamCaptureDone && now > 7000UL) {
     initialCamCaptureDone = true;
-    lastAutoCaptureMs = millis();
-    digitalWrite(FLASH_LED_PIN, HIGH);
-    delay(200);
-    camera_fb_t* fb = esp_camera_fb_get();
-    digitalWrite(FLASH_LED_PIN, LOW);
-    if (fb) {
-      lastMetrics = analyzeWolffiaExG(fb);
-      uploadScanToSupabase(fb, lastMetrics);
-      esp_camera_fb_return(fb);
-    }
+    lastAutoCaptureMs = now;
+    takeAndUploadPhoto();
   }
 
   unsigned long intervalMs = 86400000UL / (unsigned long)max(1, photosPerDay);
-  if (millis() - lastAutoCaptureMs >= intervalMs) {
-    lastAutoCaptureMs = millis();
-    fetchScheduleFromCloud();
-
-    digitalWrite(FLASH_LED_PIN, HIGH);
-    delay(220);
-    camera_fb_t* fb = esp_camera_fb_get();
-    digitalWrite(FLASH_LED_PIN, LOW);
-
-    if (fb) {
-      lastMetrics = analyzeWolffiaExG(fb);
-      uploadScanToSupabase(fb, lastMetrics);
-      esp_camera_fb_return(fb);
-    }
+  if (now - lastAutoCaptureMs >= intervalMs) {
+    lastAutoCaptureMs = now;
+    takeAndUploadPhoto();
   }
 }

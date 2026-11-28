@@ -94,6 +94,14 @@ export async function deleteSchedule(id) {
   if (error) throw error;
 }
 
+export async function requestRemoteCamCapture() {
+  const { error } = await supabase
+    .from('settings')
+    .update({ cam_capture_requested: true })
+    .eq('id', 1);
+  if (error) throw error;
+}
+
 export async function insertWolffiaScan(scan) {
   const { data, error } = await supabase.from('wolffia_scans').insert(scan).select().single();
   if (error) throw error;

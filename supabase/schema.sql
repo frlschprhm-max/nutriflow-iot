@@ -87,6 +87,9 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS harvest_pump_sec INT NOT NU
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS heater_duration_min INT NOT NULL DEFAULT 60;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_sec INT NOT NULL DEFAULT 3;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_reverse BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS esp32_last_seen TIMESTAMPTZ;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_last_seen TIMESTAMPTZ;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_capture_requested BOOLEAN NOT NULL DEFAULT FALSE;
 
 INSERT INTO public.settings (
   id, mode, sensor_checks_per_day, sensor_interval_min, photo_per_day,
@@ -209,6 +212,10 @@ CREATE POLICY iot_select_schedules ON public.schedules
 DROP POLICY IF EXISTS iot_select_settings ON public.settings;
 CREATE POLICY iot_select_settings ON public.settings
   FOR SELECT TO anon USING (TRUE);
+
+DROP POLICY IF EXISTS iot_update_settings ON public.settings;
+CREATE POLICY iot_update_settings ON public.settings
+  FOR UPDATE TO anon USING (TRUE) WITH CHECK (TRUE);
 
 DROP POLICY IF EXISTS iot_insert_scans ON public.wolffia_scans;
 CREATE POLICY iot_insert_scans ON public.wolffia_scans

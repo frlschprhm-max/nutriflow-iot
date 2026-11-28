@@ -405,8 +405,9 @@ void pollCloudState() {
     Serial.println("[POLL] settingsJson kosong: " + settingsJson);
   }
 
-  if (millis() - lastHeartbeatMs > 6000UL) {
+  if (millis() - lastHeartbeatMs > 12000UL) {
     lastHeartbeatMs = millis();
+    supabaseRequest("/rest/v1/settings?id=eq.1", "PATCH", "{\"esp32_last_seen\":\"now\"}");
     Serial.printf("[HEARTBEAT] Mode=%s | IP=%s | Heap=%u\n",
                   opMode.c_str(), WiFi.localIP().toString().c_str(), ESP.getFreeHeap());
   }

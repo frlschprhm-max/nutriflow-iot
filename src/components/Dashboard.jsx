@@ -40,6 +40,7 @@ import {
   fetchDashboardData,
   insertFishLog,
   insertWolffiaScan,
+  requestRemoteCamCapture,
   toggleScheduleEnabled,
   updateActuatorState,
   updateFishBatch,
@@ -91,30 +92,29 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
         checkDeviceOnline(target.esp32MainIp),
       ]);
 
-      // Cloud fallback hanya aktif jika ada data baru dalam 90 detik terakhir (bukan 15 menit!)
-      // agar perangkat yang dimatikan cepat terdeteksi Offline
+      // Cloud heartbeat: aktif jika esp32_last_seen / cam_last_seen diperbarui dalam 45 detik terakhir
       const nowMs = Date.now();
-      const cloudWindowMs = 90 * 1000;
-      const lastSensorTs =
-        !isDemo && sensors[0]?.created_at ? new Date(sensors[0].created_at).getTime() : 0;
-      const lastScanTs =
-        !isDemo && scans[0]?.created_at ? new Date(scans[0].created_at).getTime() : 0;
+      const cloudWindowMs = 45 * 1000;
+      const lastEspSeen =
+        !isDemo && settings?.esp32_last_seen ? new Date(settings.esp32_last_seen).getTime() : 0;
+      const lastCamSeen =
+        !isDemo && settings?.cam_last_seen ? new Date(settings.cam_last_seen).getTime() : 0;
 
       const mainStatus = mainLan.online
         ? mainLan
-        : lastSensorTs && nowMs - lastSensorTs < cloudWindowMs
-        ? { online: true, label: 'Online (Cloud)', detail: 'Baru kirim sensor' }
+        : lastEspSeen && nowMs - lastEspSeen < cloudWindowMs
+        ? { online: true, label: 'Online (Cloud)', detail: 'Terhubung via Supabase' }
         : mainLan;
 
       const camStatus = camLan.online
         ? camLan
-        : lastScanTs && nowMs - lastScanTs < cloudWindowMs
-        ? { online: true, label: 'Online (Cloud)', detail: 'Baru kirim foto' }
+        : lastCamSeen && nowMs - lastCamSeen < cloudWindowMs
+        ? { online: true, label: 'Online (Cloud)', detail: 'Terhubung via Supabase' }
         : camLan;
 
       setDeviceStatus({ cam: camStatus, main: mainStatus });
     },
-    [deviceIps, isDemo, sensors, scans]
+    [deviceIps, isDemo, settings]
   );
 
   useEffect(() => {
@@ -311,68 +311,68 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
     }
 
     const camIp = deviceIps.esp32CamIp;
-    if (!camIp) {
-      throw new Error('Alamat IP ESP32-CAM belum diatur.');
-    }
+    const prevTopId = scans[0]?.id;
 
-    const ctrl = new AbortController();
-    const timeout = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch(`${camIp}/capture?t=${Date.now()}`, { signal: ctrl.signal });
-    clearTimeout(timeout);
-
-    if (!res.ok) {
-      throw new Error(`ESP32-CAM merespons HTTP ${res.status}.`);
-    }
-
-    const blob = await res.blob();
-    const analyzed = await analyzeBlobExG(blob);
-
-    const hdrExg = res.headers.get('X-ExG-Score');
-    const hdrHarv = res.headers.get('X-Harvest-Pct');
-    const hdrHealth = res.headers.get('X-Health-Pct');
-    const hdrStatus = res.headers.get('X-Harvest-Status');
-
-    const resolvedHarvest = hdrHarv ? Number(hdrHarv) : analyzed.harvestPct;
-    const resolvedStatus =
-      hdrStatus || (resolvedHarvest >= harvestThreshold ? 'SIAP PANEN' : analyzed.harvestStatus);
-
-    const newLiveScan = {
-      id: Date.now(),
-      created_at: new Date().toISOString(),
-      image_url: analyzed.previewUrl,
-      avg_r: analyzed.avgR,
-      avg_g: analyzed.avgG,
-      avg_b: analyzed.avgB,
-      exg_score: hdrExg ? Number(hdrExg) : analyzed.exgScore,
-      harvest_pct: resolvedHarvest,
-      health_pct: hdrHealth ? Number(hdrHealth) : analyzed.healthPct,
-      yellow_pct: analyzed.yellowPct,
-      harvest_status: resolvedStatus,
-    };
-
-    setScans((prev) => [newLiveScan, ...prev]);
-    refreshDeviceStatus();
-    setTimeout(() => {
-      loadSupabaseData();
-    }, 1500);
-
-    if (!hdrExg) {
+    // 1. Coba panggil langsung lewat LAN (cepat bila di localhost/LAN yang sama)
+    if (camIp) {
       try {
-        await insertWolffiaScan({
-          image_url: analyzed.previewUrl,
-          avg_r: analyzed.avgR,
-          avg_g: analyzed.avgG,
-          avg_b: analyzed.avgB,
-          exg_score: analyzed.exgScore,
-          harvest_pct: resolvedHarvest,
-          health_pct: analyzed.healthPct,
-          yellow_pct: analyzed.yellowPct,
-          harvest_status: resolvedStatus,
-        });
+        const ctrl = new AbortController();
+        const timeout = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch(`${camIp}/capture?t=${Date.now()}`, { signal: ctrl.signal });
+        clearTimeout(timeout);
+
+        if (res.ok) {
+          const blob = await res.blob();
+          const analyzed = await analyzeBlobExG(blob);
+
+          const hdrExg = res.headers.get('X-ExG-Score');
+          const hdrHarv = res.headers.get('X-Harvest-Pct');
+          const hdrHealth = res.headers.get('X-Health-Pct');
+          const hdrStatus = res.headers.get('X-Harvest-Status');
+
+          const resolvedHarvest = hdrHarv ? Number(hdrHarv) : analyzed.harvestPct;
+          const resolvedStatus =
+            hdrStatus || (resolvedHarvest >= harvestThreshold ? 'SIAP PANEN' : analyzed.harvestStatus);
+
+          const newLiveScan = {
+            id: Date.now(),
+            created_at: new Date().toISOString(),
+            image_url: analyzed.previewUrl,
+            avg_r: analyzed.avgR,
+            avg_g: analyzed.avgG,
+            avg_b: analyzed.avgB,
+            exg_score: hdrExg ? Number(hdrExg) : analyzed.exgScore,
+            harvest_pct: resolvedHarvest,
+            health_pct: hdrHealth ? Number(hdrHealth) : analyzed.healthPct,
+            yellow_pct: analyzed.yellowPct,
+            harvest_status: resolvedStatus,
+          };
+
+          setScans((prev) => [newLiveScan, ...prev]);
+          refreshDeviceStatus();
+          setTimeout(() => {
+            loadSupabaseData();
+          }, 1500);
+          return;
+        }
       } catch {
-        // already uploaded by ESP32-CAM
+        // LAN diblokir HTTPS / beda jaringan -> lanjut via Cloud Remote Capture
       }
     }
+
+    // 2. Fallback Cloud Remote Capture via Supabase (bekerja dari Vercel HTTPS & beda jaringan!)
+    await requestRemoteCamCapture();
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 2500));
+      const latestData = await fetchDashboardData();
+      if (latestData.scans.length > 0 && latestData.scans[0].id !== prevTopId) {
+        setScans(latestData.scans);
+        return;
+      }
+    }
+    throw new Error(
+      'Permintaan foto telah dikirim ke Cloud, namun ESP32-CAM belum mengunggah foto baru (cek Serial Monitor).'
+    );
   };
 
   const handleDeleteHistoryScan = async (id) => {
