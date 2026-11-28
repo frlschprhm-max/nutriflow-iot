@@ -26,12 +26,15 @@ export const INITIAL_SETTINGS = {
   heater_duration_min: 60,
   servo_harvest_sec: 3,
   servo_harvest_reverse: false,
+  servo_feed_open_deg: 90,
+  servo_feed_close_deg: 0,
+  servo_feed_sec: 3,
 };
 
 export const INITIAL_SCHEDULES = [
-  { id: 1, feed_time: '07:00', duration_sec: 6, label: 'Pakan Pagi', enabled: true },
-  { id: 2, feed_time: '12:30', duration_sec: 5, label: 'Pakan Siang', enabled: true },
-  { id: 3, feed_time: '17:30', duration_sec: 6, label: 'Pakan Sore', enabled: true },
+  { id: 1, feed_time: '07:00', duration_sec: 5, feed_type: 'pelet', label: 'Pelet Pagi', enabled: true },
+  { id: 2, feed_time: '12:30', duration_sec: 8, feed_type: 'wolffia', label: 'Wolffia Siang', enabled: true },
+  { id: 3, feed_time: '17:30', duration_sec: 5, feed_type: 'pelet', label: 'Pelet Sore', enabled: true },
 ];
 
 export const INITIAL_FISH_INVENTORY = [

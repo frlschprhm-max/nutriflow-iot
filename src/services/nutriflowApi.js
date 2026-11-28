@@ -74,13 +74,25 @@ export async function updateSystemSettings(payload) {
   return { partial: false };
 }
 
-export async function createSchedule({ feed_time, duration_sec, label }) {
+export async function createSchedule({ feed_time, duration_sec, feed_type = 'pelet', label }) {
   const { data, error } = await supabase
     .from('schedules')
-    .insert({ feed_time, duration_sec, label, enabled: true })
+    .insert({ feed_time, duration_sec, feed_type, label, enabled: true })
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    // Fallback jika kolom feed_type belum ditambahkan di schema.sql
+    if (error.message && (error.message.includes('feed_type') || error.code === 'PGRST204')) {
+      const { data: d2, error: e2 } = await supabase
+        .from('schedules')
+        .insert({ feed_time, duration_sec, label, enabled: true })
+        .select()
+        .single();
+      if (e2) throw e2;
+      return d2;
+    }
+    throw error;
+  }
   return data;
 }
 
@@ -106,6 +118,14 @@ export async function requestRemoteServoTest() {
   const { error } = await supabase
     .from('settings')
     .update({ servo_test_requested: true })
+    .eq('id', 1);
+  if (error) throw error;
+}
+
+export async function requestRemoteFeedServoTest() {
+  const { error } = await supabase
+    .from('settings')
+    .update({ servo_feed_test_requested: true })
     .eq('id', 1);
   if (error) throw error;
 }

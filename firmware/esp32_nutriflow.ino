@@ -91,6 +91,9 @@ int harvestPumpSec = 10;
 int heaterDurationMin = 60;
 int servoHarvestSec = 3;
 bool servoHarvestReverse = false;
+int servoFeedOpenDeg = 90;
+int servoFeedCloseDeg = 0;
+int servoFeedSec = 3;
 
 // --- State Machine Siklus Panen Otomatis ---
 enum HarvestPhase {
@@ -148,6 +151,44 @@ String supabaseRequest(const String& path, const String& method, const String& b
   return response;
 }
 
+void runServo360SweepCycle() {
+  int fwdUs = servoHarvestReverse ? 1000 : 2000;
+  int backUs = servoHarvestReverse ? 2000 : 1000;
+  unsigned long spinMs = (unsigned long)max(1, servoHarvestSec) * 1000UL;
+
+  Serial.printf("[SERVO 360] Putar maju (%d us) selama %d detik...\n", fwdUs, servoHarvestSec);
+  actuators[8].state = true;
+  servoHarvest360.attach(18, 500, 2500);
+  servoHarvest360.writeMicroseconds(fwdUs);
+  delay(spinMs);
+
+  servoHarvest360.writeMicroseconds(1500);
+  delay(250);
+
+  Serial.printf("[SERVO 360] Putar balik (%d us) selama %d detik...\n", backUs, servoHarvestSec);
+  servoHarvest360.writeMicroseconds(backUs);
+  delay(spinMs);
+
+  servoHarvest360.writeMicroseconds(1500);
+  delay(100);
+  servoHarvest360.detach(); // Lepas sinyal PWM agar servo 360 berhenti total 100%
+  actuators[8].state = false;
+  supabaseRequest("/rest/v1/actuator_controls?id=eq.servo_harvest", "PATCH", "{\"state\":false}");
+  Serial.println("[SERVO 360] Selesai & berhenti.");
+}
+
+void runServoFeedCycle(int durationSec) {
+  int sec = max(1, durationSec);
+  Serial.printf("[SERVO PAKAN] Buka (%d deg) selama %d detik -> Tutup (%d deg)\n",
+                servoFeedOpenDeg, sec, servoFeedCloseDeg);
+  actuators[9].state = true;
+  servoFeed.write(servoFeedOpenDeg);
+  delay((unsigned long)sec * 1000UL);
+  servoFeed.write(servoFeedCloseDeg);
+  actuators[9].state = false;
+  supabaseRequest("/rest/v1/actuator_controls?id=eq.servo_feed", "PATCH", "{\"state\":false}");
+}
+
 void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
   for (int i = 0; i < ACTUATOR_COUNT; i++) {
     if (strcmp(actuators[i].id, id) == 0) {
@@ -156,11 +197,18 @@ void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
 
       if (actuators[i].isServo) {
         if (strcmp(id, "servo_feed") == 0) {
-          servoFeed.write(on ? 90 : 0);
+          if (on) {
+            runServoFeedCycle(servoFeedSec);
+          } else {
+            servoFeed.write(servoFeedCloseDeg);
+          }
         } else if (strcmp(id, "servo_harvest") == 0) {
-          // Servo 360: 90 = berhenti, 180/0 = putar sesuai arah
-          int dirAngle = servoHarvestReverse ? 0 : 180;
-          servoHarvest360.write(on ? dirAngle : 90);
+          if (on) {
+            runServo360SweepCycle();
+          } else {
+            servoHarvest360.writeMicroseconds(1500);
+            servoHarvest360.detach();
+          }
         }
       } else {
         int level = on ? RELAY_ON : RELAY_OFF;
@@ -169,34 +217,13 @@ void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
                       id, actuators[i].pin, on ? "ON" : "OFF", level == HIGH ? "HIGH" : "LOW");
       }
 
-      if (syncToCloud) {
+      if (syncToCloud && !actuators[i].isServo) {
         String payload = String("{\"state\":") + (on ? "true" : "false") + "}";
         supabaseRequest("/rest/v1/actuator_controls?id=eq." + String(id), "PATCH", payload);
       }
       break;
     }
   }
-}
-
-void runServo360SweepCycle() {
-  int fwdAngle = servoHarvestReverse ? 0 : 180;
-  int backAngle = servoHarvestReverse ? 180 : 0;
-  unsigned long spinMs = (unsigned long)max(1, servoHarvestSec) * 1000UL;
-
-  Serial.printf("[SERVO 360] Putar maju (%d deg) selama %d detik...\n", fwdAngle, servoHarvestSec);
-  setActuatorState("servo_harvest", true, true);
-  servoHarvest360.write(fwdAngle);
-  delay(spinMs);
-
-  servoHarvest360.write(90); // Stop sejenak
-  delay(350);
-
-  Serial.printf("[SERVO 360] Putar balik (%d deg) selama %d detik...\n", backAngle, servoHarvestSec);
-  servoHarvest360.write(backAngle);
-  delay(spinMs);
-
-  servoHarvest360.write(90); // Berhenti penuh
-  setActuatorState("servo_harvest", false, true);
 }
 
 void startHarvestSequence() {
@@ -232,25 +259,29 @@ void updateHarvestStateMachine() {
     if (elapsed >= (unsigned long)max(1, heaterDurationMin) * 60000UL) {
       Serial.println("[HARVEST] Pengeringan selesai -> Lampu Pijar OFF, memicu Servo 360°.");
       setActuatorState("heater", false, true);
-      int fwdAngle = servoHarvestReverse ? 0 : 180;
-      setActuatorState("servo_harvest", true, true);
-      servoHarvest360.write(fwdAngle);
+      int fwdUs = servoHarvestReverse ? 1000 : 2000;
+      actuators[8].state = true;
+      servoHarvest360.attach(18, 500, 2500);
+      servoHarvest360.writeMicroseconds(fwdUs);
       harvestPhase = HARVEST_SWEEP_FWD;
       phaseStartMs = millis();
     }
   } else if (harvestPhase == HARVEST_SWEEP_FWD) {
     if (elapsed >= (unsigned long)max(1, servoHarvestSec) * 1000UL) {
-      servoHarvest360.write(90);
-      delay(300);
-      int backAngle = servoHarvestReverse ? 180 : 0;
-      servoHarvest360.write(backAngle);
+      servoHarvest360.writeMicroseconds(1500);
+      delay(250);
+      int backUs = servoHarvestReverse ? 2000 : 1000;
+      servoHarvest360.writeMicroseconds(backUs);
       harvestPhase = HARVEST_SWEEP_BACK;
       phaseStartMs = millis();
     }
   } else if (harvestPhase == HARVEST_SWEEP_BACK) {
     if (elapsed >= (unsigned long)max(1, servoHarvestSec) * 1000UL) {
-      servoHarvest360.write(90);
-      setActuatorState("servo_harvest", false, true);
+      servoHarvest360.writeMicroseconds(1500);
+      delay(100);
+      servoHarvest360.detach();
+      actuators[8].state = false;
+      supabaseRequest("/rest/v1/actuator_controls?id=eq.servo_harvest", "PATCH", "{\"state\":false}");
       harvestPhase = HARVEST_IDLE;
       Serial.println("[HARVEST] Siklus panen selesai! Kembali ke mode normal.");
     }
@@ -275,6 +306,12 @@ void handleTestServoEndpoint() {
   sendCorsHeaders();
   server.send(200, "application/json", "{\"ok\":true,\"message\":\"Servo 360 sweep triggered\"}");
   runServo360SweepCycle();
+}
+
+void handleTestFeedServoEndpoint() {
+  sendCorsHeaders();
+  server.send(200, "application/json", "{\"ok\":true,\"message\":\"Servo feed test triggered\"}");
+  runServoFeedCycle(servoFeedSec);
 }
 
 void handleTriggerHarvestEndpoint() {
@@ -359,14 +396,17 @@ void readAndUploadSensors() {
   }
 }
 
-void triggerFeedingCycle(int durationSec) {
+void triggerFeedingCycle(int durationSec, const String& feedType) {
   if (harvestPhase == HARVEST_SUCTION) return;
-  Serial.printf("[PAKAN] Servo pakan (GPIO 23) + Pompa Feed (GPIO 27) aktif %d detik\n", durationSec);
-  setActuatorState("servo_feed", true, true);
-  setActuatorState("feedpump", true, true);
-  delay((unsigned long)max(1, durationSec) * 1000UL);
-  setActuatorState("feedpump", false, true);
-  setActuatorState("servo_feed", false, true);
+  if (feedType == "wolffia") {
+    Serial.printf("[PAKAN WOLFFIA] Pompa Feed (GPIO 27) aktif %d detik\n", durationSec);
+    setActuatorState("feedpump", true, true);
+    delay((unsigned long)max(1, durationSec) * 1000UL);
+    setActuatorState("feedpump", false, true);
+  } else {
+    Serial.printf("[PAKAN PELET] Servo Pakan (GPIO 23) buka %d deg selama %d detik\n", servoFeedOpenDeg, durationSec);
+    runServoFeedCycle(durationSec);
+  }
 }
 
 int hmToMinutes(const String& hm) {
@@ -393,6 +433,9 @@ void pollCloudState() {
       bool prevRev = servoHarvestReverse;
       int prevPumpSec = harvestPumpSec;
       int prevHeaterMin = heaterDurationMin;
+      int prevFeedOpen = servoFeedOpenDeg;
+      int prevFeedClose = servoFeedCloseDeg;
+      int prevFeedSec = servoFeedSec;
 
       opMode              = nextMode;
       sensorIntervalMin   = max(1, (int)(s["sensor_interval_min"] | 5));
@@ -403,18 +446,33 @@ void pollCloudState() {
       heaterDurationMin   = max(1, (int)(s["heater_duration_min"] | 60));
       servoHarvestSec     = max(1, (int)(s["servo_harvest_sec"] | 3));
       servoHarvestReverse = (bool)(s["servo_harvest_reverse"] | false);
+      servoFeedOpenDeg    = constrain((int)(s["servo_feed_open_deg"] | 90), 0, 180);
+      servoFeedCloseDeg   = constrain((int)(s["servo_feed_close_deg"] | 0), 0, 180);
+      servoFeedSec        = max(1, (int)(s["servo_feed_sec"] | 3));
+
+      if (prevFeedClose != servoFeedCloseDeg && !actuators[9].state) {
+        servoFeed.write(servoFeedCloseDeg);
+      }
 
       if (prevServoSec != servoHarvestSec || prevRev != servoHarvestReverse ||
-          prevPumpSec != harvestPumpSec || prevHeaterMin != heaterDurationMin) {
-        Serial.printf("[SETTINGS] Servo=%ds Rev=%d | PompaPanen=%ds | Pijar=%dm | Trigger=%.0f%%\n",
+          prevPumpSec != harvestPumpSec || prevHeaterMin != heaterDurationMin ||
+          prevFeedOpen != servoFeedOpenDeg || prevFeedClose != servoFeedCloseDeg ||
+          prevFeedSec != servoFeedSec) {
+        Serial.printf("[SETTINGS] Servo360=%ds Rev=%d | Pakan=%d->%d deg (%ds) | Panen=%ds | Pijar=%dm\n",
                       servoHarvestSec, servoHarvestReverse ? 1 : 0,
-                      harvestPumpSec, heaterDurationMin, harvestTriggerPct);
+                      servoFeedCloseDeg, servoFeedOpenDeg, servoFeedSec,
+                      harvestPumpSec, heaterDurationMin);
       }
 
       if ((bool)(s["servo_test_requested"] | false)) {
         Serial.println("[CLOUD CMD] Menjalankan Tes Servo 360°...");
         supabaseRequest("/rest/v1/settings?id=eq.1", "PATCH", "{\"servo_test_requested\":false}");
         runServo360SweepCycle();
+      }
+      if ((bool)(s["servo_feed_test_requested"] | false)) {
+        Serial.println("[CLOUD CMD] Menjalankan Tes Servo Pakan SG90...");
+        supabaseRequest("/rest/v1/settings?id=eq.1", "PATCH", "{\"servo_feed_test_requested\":false}");
+        runServoFeedCycle(servoFeedSec);
       }
     } else {
       Serial.println("[POLL] Tabel settings kosong atau bukan array: " + settingsJson);
@@ -463,7 +521,7 @@ void pollCloudState() {
     setActuatorState("growlight", glowOn, true);
 
     if (lastTriggeredMinute != String(currentHM)) {
-      String schedJson = supabaseRequest("/rest/v1/schedules?enabled=eq.true&select=feed_time,duration_sec", "GET");
+      String schedJson = supabaseRequest("/rest/v1/schedules?enabled=eq.true&select=feed_time,duration_sec,feed_type", "GET");
       if (schedJson.length() > 2) {
         DynamicJsonDocument sDoc(1024);
         if (!deserializeJson(sDoc, schedJson)) {
@@ -472,7 +530,8 @@ void pollCloudState() {
             if (strcmp(ft, currentHM) == 0) {
               lastTriggeredMinute = String(currentHM);
               int dur = row["duration_sec"] | 5;
-              triggerFeedingCycle(dur);
+              String ftype = String((const char*)(row["feed_type"] | "pelet"));
+              triggerFeedingCycle(dur, ftype);
               break;
             }
           }
@@ -516,10 +575,10 @@ void setup() {
   }
   Serial.println("[INIT] Pin sensor & relay selesai.");
 
-  servoHarvest360.attach(18);
-  servoFeed.attach(23);
-  servoHarvest360.write(90); // 90 = posisi diam Servo 360
-  servoFeed.write(0);        // 0 = posisi tutup Servo Pakan SG90
+  // Servo 360 dibiarkan detach saat diam agar tidak pernah muter sendiri
+  servoHarvest360.detach();
+  servoFeed.attach(23, 500, 2500);
+  servoFeed.write(servoFeedCloseDeg); // Posisi tutup Servo Pakan SG90
 
   if (USE_STATIC_IP) {
     WiFi.config(local_IP, gateway, subnet, primaryDNS);
@@ -543,6 +602,8 @@ void setup() {
   server.on("/status", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
   server.on("/test-servo", HTTP_GET, handleTestServoEndpoint);
   server.on("/test-servo", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
+  server.on("/test-servo-feed", HTTP_GET, handleTestFeedServoEndpoint);
+  server.on("/test-servo-feed", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
   server.on("/trigger-harvest", HTTP_GET, handleTriggerHarvestEndpoint);
   server.on("/trigger-harvest", HTTP_OPTIONS, []() { sendCorsHeaders(); server.send(204); });
   server.on("/actuator", HTTP_GET, handleActuatorEndpoint);

@@ -48,18 +48,21 @@ CREATE TABLE IF NOT EXISTS public.schedules (
   id BIGSERIAL PRIMARY KEY,
   feed_time TEXT NOT NULL,
   duration_sec INT NOT NULL DEFAULT 5,
+  feed_type TEXT NOT NULL DEFAULT 'pelet' CHECK (feed_type IN ('wolffia', 'pelet')),
   label TEXT NOT NULL DEFAULT 'Pakan Harian',
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-INSERT INTO public.schedules (feed_time, duration_sec, label, enabled)
-SELECT v.feed_time, v.duration_sec, v.label, v.enabled
+ALTER TABLE public.schedules ADD COLUMN IF NOT EXISTS feed_type TEXT NOT NULL DEFAULT 'pelet';
+
+INSERT INTO public.schedules (feed_time, duration_sec, feed_type, label, enabled)
+SELECT v.feed_time, v.duration_sec, v.feed_type, v.label, v.enabled
 FROM (VALUES
-  ('07:00', 6, 'Pakan Pagi', TRUE),
-  ('12:30', 5, 'Pakan Siang', TRUE),
-  ('17:30', 6, 'Pakan Sore', TRUE)
-) AS v(feed_time, duration_sec, label, enabled)
+  ('07:00', 5, 'pelet',   'Pelet Pagi',   TRUE),
+  ('12:30', 8, 'wolffia', 'Wolffia Siang', TRUE),
+  ('17:30', 5, 'pelet',   'Pelet Sore',   TRUE)
+) AS v(feed_time, duration_sec, feed_type, label, enabled)
 WHERE NOT EXISTS (SELECT 1 FROM public.schedules LIMIT 1);
 
 -- 4. Tabel Pengaturan Sistem (Mode, Jadwal Growlight, Siklus Panen & Servo 360)
@@ -91,6 +94,10 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS esp32_last_seen TIMESTAMPTZ
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_last_seen TIMESTAMPTZ;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_capture_requested BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_test_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_feed_open_deg INT NOT NULL DEFAULT 90;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_feed_close_deg INT NOT NULL DEFAULT 0;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_feed_sec INT NOT NULL DEFAULT 3;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_feed_test_requested BOOLEAN NOT NULL DEFAULT FALSE;
 
 INSERT INTO public.settings (
   id, mode, sensor_checks_per_day, sensor_interval_min, photo_per_day,

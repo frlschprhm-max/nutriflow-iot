@@ -6,8 +6,10 @@ import {
   Clock,
   Cog,
   Cpu,
+  Fish,
   Flame,
   Gauge,
+  Leaf,
   Lightbulb,
   Plus,
   Power,
@@ -27,7 +29,7 @@ import {
 } from 'lucide-react';
 import CircularTimePicker from '../CircularTimePicker';
 import NumberPickerModal from '../NumberPickerModal';
-import { requestRemoteServoTest } from '../../services/nutriflowApi';
+import { requestRemoteFeedServoTest, requestRemoteServoTest } from '../../services/nutriflowApi';
 
 function getActuatorIcon(dev) {
   if (dev.id === 'aerator') return Wind;
@@ -105,6 +107,33 @@ const NUMBER_CONFIGS = {
     presets: [1, 2, 3, 5, 8, 10],
     accent: 'purple',
   },
+  servoFeedCloseDeg: {
+    title: 'Derajat Tutup Servo Pakan',
+    unit: '°',
+    min: 0,
+    max: 180,
+    step: 5,
+    presets: [0, 15, 30, 45, 90, 180],
+    accent: 'cyan',
+  },
+  servoFeedOpenDeg: {
+    title: 'Derajat Buka Servo Pakan',
+    unit: '°',
+    min: 0,
+    max: 180,
+    step: 5,
+    presets: [45, 60, 90, 120, 150, 180],
+    accent: 'mint',
+  },
+  servoFeedSec: {
+    title: 'Durasi Buka-Tutup Pakan',
+    unit: 'dtk',
+    min: 1,
+    max: 30,
+    step: 1,
+    presets: [1, 2, 3, 5, 8, 10],
+    accent: 'mint',
+  },
   checksPerDay: {
     title: 'Cek Sensor Air / Hari',
     unit: 'x',
@@ -134,7 +163,7 @@ const NUMBER_CONFIGS = {
     accent: 'cyan',
   },
   feedDuration: {
-    title: 'Durasi Pakan Ikan',
+    title: 'Durasi Jadwal Pakan',
     unit: 'dtk',
     min: 1,
     max: 30,
@@ -171,26 +200,32 @@ export default function ControlTab({
   const [servoHarvestReverse, setServoHarvestReverse] = useState(
     Boolean(settings?.servo_harvest_reverse)
   );
+  const [servoFeedCloseDeg, setServoFeedCloseDeg] = useState(settings?.servo_feed_close_deg ?? 0);
+  const [servoFeedOpenDeg, setServoFeedOpenDeg] = useState(settings?.servo_feed_open_deg ?? 90);
+  const [servoFeedSec, setServoFeedSec] = useState(settings?.servo_feed_sec ?? 3);
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedToast, setSavedToast] = useState('');
   const [partialSchemaWarn, setPartialSchemaWarn] = useState(false);
   const [controlError, setControlError] = useState('');
   const [servoTestMsg, setServoTestMsg] = useState('');
+  const [feedTestMsg, setFeedTestMsg] = useState('');
 
   // IP Settings State
   const [camIpInput, setCamIpInput] = useState(deviceIps?.esp32CamIp || 'http://192.168.1.50');
   const [mainIpInput, setMainIpInput] = useState(deviceIps?.esp32MainIp || 'http://192.168.1.51');
   const [ipSavedMsg, setIpSavedMsg] = useState('');
 
-  // Popups: Circular Clock Picker & Glowing Number Picker
-  const [clockTarget, setClockTarget] = useState(null); // 'feed' | 'growOn' | 'growOff' | null
-  const [numberTarget, setNumberTarget] = useState(null); // key of NUMBER_CONFIGS
+  // Popups
+  const [clockTarget, setClockTarget] = useState(null);
+  const [numberTarget, setNumberTarget] = useState(null);
+
+  // Jadwal Pakan terpisah 2 mode: 'pelet' | 'wolffia'
+  const [feedScheduleType, setFeedScheduleType] = useState('pelet');
   const [newTime, setNewTime] = useState('09:00');
   const [newDuration, setNewDuration] = useState(5);
-  const [newLabel, setNewLabel] = useState('Pakan Tambahan');
+  const [newLabel, setNewLabel] = useState('Pelet Tambahan');
 
-  // Hanya sinkronkan state dari Supabase ketika popup tidak terbuka & tidak sedang menyimpan
   useEffect(() => {
     if (settings && !clockTarget && !numberTarget && !savingSettings) {
       setMode(settings.mode || 'auto');
@@ -206,6 +241,9 @@ export default function ControlTab({
       setHeaterDurationMin(settings.heater_duration_min ?? 60);
       setServoHarvestSec(settings.servo_harvest_sec ?? 3);
       setServoHarvestReverse(Boolean(settings.servo_harvest_reverse));
+      setServoFeedCloseDeg(settings.servo_feed_close_deg ?? 0);
+      setServoFeedOpenDeg(settings.servo_feed_open_deg ?? 90);
+      setServoFeedSec(settings.servo_feed_sec ?? 3);
     }
   }, [settings, clockTarget, numberTarget, savingSettings]);
 
@@ -238,6 +276,15 @@ export default function ControlTab({
           ? overrides.servoHarvestReverse
           : servoHarvestReverse
       ),
+      servo_feed_close_deg: Math.min(
+        180,
+        Math.max(0, Number(overrides.servoFeedCloseDeg ?? servoFeedCloseDeg) || 0)
+      ),
+      servo_feed_open_deg: Math.min(
+        180,
+        Math.max(0, Number(overrides.servoFeedOpenDeg ?? servoFeedOpenDeg) || 90)
+      ),
+      servo_feed_sec: Math.max(1, Number(overrides.servoFeedSec ?? servoFeedSec) || 3),
     };
   };
 
@@ -313,12 +360,49 @@ export default function ControlTab({
     if (!lanOk) {
       try {
         await requestRemoteServoTest();
-        setServoTestMsg(`Perintah Tes Servo 360° (${servoHarvestSec}s) dikirim via Cloud!`);
+        setServoTestMsg(`Tes Servo 360° (${servoHarvestSec}s maju & ${servoHarvestSec}s balik) dikirim via Cloud!`);
       } catch {
         setServoTestMsg('Jalankan schema.sql terbaru untuk tes Servo 360° via Cloud.');
       }
     }
     setTimeout(() => setServoTestMsg(''), 4000);
+  };
+
+  const handleTestFeedServo = async () => {
+    await commitSettings();
+    if (isDemo) {
+      setFeedTestMsg(
+        `Simulasi: Buka ${servoFeedOpenDeg}° selama ${servoFeedSec}s → Tutup ${servoFeedCloseDeg}°`
+      );
+      setTimeout(() => setFeedTestMsg(''), 3500);
+      return;
+    }
+
+    let lanOk = false;
+    if (deviceIps?.esp32MainIp && deviceStatus?.main?.label !== 'Online (Cloud)') {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2200);
+        const res = await fetch(`${deviceIps.esp32MainIp}/test-servo-feed`, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (res.ok) {
+          lanOk = true;
+          setFeedTestMsg(`Tes Servo Pakan (${servoFeedOpenDeg}° → ${servoFeedCloseDeg}°) dikirim via LAN!`);
+        }
+      } catch {
+        lanOk = false;
+      }
+    }
+
+    if (!lanOk) {
+      try {
+        await requestRemoteFeedServoTest();
+        setFeedTestMsg(`Tes Servo Pakan (${servoFeedOpenDeg}° selama ${servoFeedSec}s) dikirim via Cloud!`);
+      } catch {
+        setFeedTestMsg('Jalankan schema.sql terbaru untuk tes Servo Pakan via Cloud.');
+      }
+    }
+    setTimeout(() => setFeedTestMsg(''), 4000);
   };
 
   const handleToggleDevice = async (dev) => {
@@ -344,9 +428,12 @@ export default function ControlTab({
     await onAddSchedule({
       feed_time: newTime,
       duration_sec: Math.max(1, Number(newDuration) || 5),
-      label: newLabel.trim() || 'Pakan Terjadwal',
+      feed_type: feedScheduleType,
+      label:
+        newLabel.trim() ||
+        (feedScheduleType === 'wolffia' ? 'Pakan Wolffia' : 'Pakan Pelet'),
     });
-    setNewLabel('Pakan Terjadwal');
+    setNewLabel(feedScheduleType === 'wolffia' ? 'Wolffia Tambahan' : 'Pelet Tambahan');
   };
 
   const computedIntervalMin = Math.max(
@@ -370,6 +457,12 @@ export default function ControlTab({
       ? harvestPumpSec
       : numberTarget === 'servoHarvestSec'
       ? servoHarvestSec
+      : numberTarget === 'servoFeedCloseDeg'
+      ? servoFeedCloseDeg
+      : numberTarget === 'servoFeedOpenDeg'
+      ? servoFeedOpenDeg
+      : numberTarget === 'servoFeedSec'
+      ? servoFeedSec
       : numberTarget === 'checksPerDay'
       ? checksPerDay
       : numberTarget === 'photoPerDay'
@@ -377,6 +470,9 @@ export default function ControlTab({
       : newDuration;
 
   const activeNumberCfg = numberTarget ? NUMBER_CONFIGS[numberTarget] : null;
+
+  const peletSchedules = schedules.filter((s) => (s.feed_type || 'pelet') === 'pelet');
+  const wolffiaSchedules = schedules.filter((s) => s.feed_type === 'wolffia');
 
   return (
     <div className="space-y-6">
@@ -387,7 +483,7 @@ export default function ControlTab({
             Kontrol &amp; Pengaturan Sistem
           </h2>
           <p className="text-xs text-slate-400">
-            Ketuk kartu angka atau jam untuk mengubah pengaturan tanpa keyboard — otomatis tersimpan ke Cloud.
+            Ketuk kartu angka atau jam untuk menggulir pilihan tanpa keyboard — otomatis tersimpan ke Cloud.
           </p>
         </div>
         {savedToast && (
@@ -403,8 +499,7 @@ export default function ControlTab({
           <div>
             <strong>Kolom Pengaturan Baru Belum Ada di Supabase!</strong>
             <p className="mt-0.5 text-amber-200/90">
-              Durasi servo 360°, pompa panen, lampu pijar, dan jadwal growlight tidak bisa disimpan permanen sebelum Anda menjalankan ulang isi file{' '}
-              <code className="rounded bg-black/40 px-1.5 py-0.5">supabase/schema.sql</code> di Supabase SQL Editor.
+              Jalankan ulang isi file <code className="rounded bg-black/40 px-1.5 py-0.5">supabase/schema.sql</code> di Supabase SQL Editor agar seluruh settingan tersimpan permanen.
             </p>
           </div>
         </div>
@@ -477,7 +572,7 @@ export default function ControlTab({
         </div>
       </form>
 
-      {/* 2. Grid Pengaturan Tap-Picker Tanpa Keyboard */}
+      {/* 2. Grid Pengaturan Tap-Wheel Tanpa Keyboard */}
       <div className="grid gap-4 md:grid-cols-2">
         {/* Card: Mode & Ambang Panen Wolffia */}
         <div className="bio-glass rounded-2xl p-5 space-y-4">
@@ -547,7 +642,7 @@ export default function ControlTab({
               <h3 className="font-display text-base font-bold text-white">
                 Jadwal Growlight &amp; Lampu Pijar
               </h3>
-              <p className="text-[11px] text-slate-400">Ketuk jam atau durasi pengeringan</p>
+              <p className="text-[11px] text-slate-400">Jam fotosintesis &amp; durasi pengeringan</p>
             </div>
           </div>
 
@@ -684,64 +779,138 @@ export default function ControlTab({
           )}
         </div>
 
-        {/* Card: Frekuensi Cek Sensor & Foto */}
-        <div className="bio-glass flex flex-col justify-between rounded-2xl p-5">
-          <div>
+        {/* Card: Servo Pakan (SG90 Biru - Derajat & Durasi) */}
+        <div className="bio-glass rounded-2xl p-5 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#7aa2ff]/15 text-[#7aa2ff]">
-                <Gauge className="h-4 w-4" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-400/15 text-sky-300">
+                <Fish className="h-4 w-4" />
               </div>
               <div>
                 <h3 className="font-display text-base font-bold text-white">
-                  Frekuensi Log Sensor &amp; Foto Otomatis
+                  Servo Pakan SG90 (Biru)
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Simpan data grafik tiap {computedIntervalMin} mnt · Foto otomatis tiap{' '}
-                  {(24 / Math.max(1, Number(photoPerDay) || 1)).toFixed(1)} jam
+                  Derajat tutup, derajat buka &amp; durasi pakan pelet
                 </p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={handleTestFeedServo}
+              className="rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-[11px] font-bold text-sky-200 transition hover:bg-sky-400/25"
+            >
+              Tes Servo Pakan
+            </button>
+          </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setNumberTarget('checksPerDay')}
-                className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7cf5c8]/50"
-              >
-                <span className="text-[11px] font-semibold text-slate-300">Cek Sensor / Hari</span>
-                <div className="mt-1.5 flex items-center justify-between">
-                  <span className="font-mono text-lg font-extrabold text-[#7cf5c8]">
-                    {checksPerDay}x
-                  </span>
-                  <ChevronRight className="h-4 w-4 text-slate-400" />
-                </div>
-              </button>
+          <div className="grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setNumberTarget('servoFeedCloseDeg')}
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7aa2ff]/50"
+            >
+              <span className="text-[10px] font-semibold uppercase text-slate-400">Tutup</span>
+              <div className="mt-1 flex items-center justify-between">
+                <span className="font-mono text-base font-extrabold text-[#7aa2ff]">
+                  {servoFeedCloseDeg}°
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              </div>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setNumberTarget('photoPerDay')}
-                className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7aa2ff]/50"
-              >
-                <span className="text-[11px] font-semibold text-slate-300">Foto Kamera / Hari</span>
-                <div className="mt-1.5 flex items-center justify-between">
-                  <span className="font-mono text-lg font-extrabold text-[#7aa2ff]">
-                    {photoPerDay}x
-                  </span>
-                  <ChevronRight className="h-4 w-4 text-slate-400" />
-                </div>
-              </button>
+            <button
+              type="button"
+              onClick={() => setNumberTarget('servoFeedOpenDeg')}
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7cf5c8]/50"
+            >
+              <span className="text-[10px] font-semibold uppercase text-slate-400">Buka</span>
+              <div className="mt-1 flex items-center justify-between">
+                <span className="font-mono text-base font-extrabold text-[#7cf5c8]">
+                  {servoFeedOpenDeg}°
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNumberTarget('servoFeedSec')}
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-emerald-300/50"
+            >
+              <span className="text-[10px] font-semibold uppercase text-slate-400">Durasi</span>
+              <div className="mt-1 flex items-center justify-between">
+                <span className="font-mono text-base font-extrabold text-emerald-300">
+                  {servoFeedSec} dtk
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              </div>
+            </button>
+          </div>
+
+          {feedTestMsg && (
+            <div className="rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-1.5 text-[11px] text-sky-200">
+              {feedTestMsg}
+            </div>
+          )}
+        </div>
+
+        {/* Card: Frekuensi Cek Sensor & Foto (Full Width on md:col-span-2) */}
+        <div className="bio-glass flex flex-col justify-between gap-4 rounded-2xl p-5 md:col-span-2 lg:flex-row lg:items-center">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7aa2ff]/15 text-[#7aa2ff]">
+              <Gauge className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-bold text-white">
+                Frekuensi Log Sensor &amp; Foto Otomatis
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Simpan data grafik tiap {computedIntervalMin} mnt · Foto otomatis tiap{' '}
+                {(24 / Math.max(1, Number(photoPerDay) || 1)).toFixed(1)} jam
+              </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={savingSettings}
-            onClick={() => commitSettings()}
-            className="bio-btn-primary mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold disabled:opacity-60"
-          >
-            <Save className="h-4 w-4" />
-            {savingSettings ? 'Menyimpan...' : 'Simpan Semua Pengaturan'}
-          </button>
+          <div className="grid flex-1 gap-3 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => setNumberTarget('checksPerDay')}
+              className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-left transition hover:border-[#7cf5c8]/50"
+            >
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Cek Sensor / Hari</div>
+                <div className="font-mono text-base font-extrabold text-[#7cf5c8]">
+                  {checksPerDay}x
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-400" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNumberTarget('photoPerDay')}
+              className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-left transition hover:border-[#7aa2ff]/50"
+            >
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Foto Kamera / Hari</div>
+                <div className="font-mono text-base font-extrabold text-[#7aa2ff]">
+                  {photoPerDay}x
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-400" />
+            </button>
+
+            <button
+              type="button"
+              disabled={savingSettings}
+              onClick={() => commitSettings()}
+              className="bio-btn-primary inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold disabled:opacity-60"
+            >
+              <Save className="h-4 w-4" />
+              {savingSettings ? 'Menyimpan...' : 'Simpan Semua'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -804,98 +973,214 @@ export default function ControlTab({
         </div>
       </div>
 
-      {/* 4. Jadwal Pakan Ikan */}
-      <div className="bio-glass rounded-2xl p-5">
-        <div className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#7cf5c8]">
-          <Clock className="h-4 w-4" />
-          Jadwal Pakan Ikan (Servo SG90 GPIO 23 + Pompa Feed GPIO 27)
+      {/* 4. Jadwal Pakan Ikan (Dipisah 2 Mode: Pakan Pelet & Pakan Wolffia) */}
+      <div className="bio-glass rounded-2xl p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#7cf5c8]">
+            <Clock className="h-4 w-4" />
+            Jadwal Pakan Harian (2 Mode: Pakan Pelet &amp; Pakan Wolffia)
+          </div>
         </div>
 
-        <div className="grid gap-5 lg:grid-cols-12">
-          <form
-            onSubmit={handleAddSched}
-            className="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-4 lg:col-span-5"
-          >
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Jam (24h)</label>
-                <button
-                  type="button"
-                  onClick={() => setClockTarget('feed')}
-                  className="flex w-full items-center justify-between rounded-xl border border-[#7cf5c8]/40 bg-[#7cf5c8]/10 px-3 py-2 font-mono text-sm font-bold text-[#b9ffe6]"
-                >
-                  <span>{newTime}</span>
-                  <Clock className="h-4 w-4 text-[#7cf5c8]" />
-                </button>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Durasi Pakan</label>
-                <button
-                  type="button"
-                  onClick={() => setNumberTarget('feedDuration')}
-                  className="flex w-full items-center justify-between rounded-xl border border-white/15 bg-black/30 px-3 py-2 font-mono text-sm font-bold text-white hover:border-[#7cf5c8]/50"
-                >
-                  <span>{newDuration} dtk</span>
-                  <ChevronRight className="h-4 w-4 text-slate-400" />
-                </button>
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={newLabel}
-                onChange={(e) => setNewLabel(e.target.value)}
-                placeholder="Label jadwal"
-                className="w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white outline-none focus:border-[#7cf5c8]"
-              />
+        {/* Form Tambah Jadwal */}
+        <form
+          onSubmit={handleAddSched}
+          className="grid gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-4 lg:grid-cols-12 lg:items-end"
+        >
+          <div className="lg:col-span-4">
+            <label className="mb-1 block text-[11px] text-slate-400">Pilih Mode Pakan</label>
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/35 p-1">
               <button
-                type="submit"
-                className="bio-btn-primary inline-flex shrink-0 items-center gap-1 rounded-xl px-4 py-2 text-xs"
+                type="button"
+                onClick={() => {
+                  setFeedScheduleType('pelet');
+                  setNewLabel('Pakan Pelet');
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                  feedScheduleType === 'pelet'
+                    ? 'bg-sky-400 text-slate-950'
+                    : 'text-slate-300 hover:bg-white/5'
+                }`}
               >
-                <Plus className="h-4 w-4" />
-                Tambah
+                <Fish className="h-3.5 w-3.5" />
+                Pelet (Servo)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedScheduleType('wolffia');
+                  setNewLabel('Pakan Wolffia');
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                  feedScheduleType === 'wolffia'
+                    ? 'bg-[#7cf5c8] text-[#04101f]'
+                    : 'text-slate-300 hover:bg-white/5'
+                }`}
+              >
+                <Leaf className="h-3.5 w-3.5" />
+                Wolffia (Pompa)
               </button>
             </div>
-          </form>
+          </div>
 
-          <div className="grid gap-2.5 sm:grid-cols-2 lg:col-span-7">
-            {schedules.map((sch) => (
-              <div
-                key={sch.id}
-                className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="rounded-lg bg-[#7cf5c8]/15 px-2.5 py-1 font-mono text-sm font-bold text-[#7cf5c8]">
-                    {sch.feed_time}
-                  </span>
-                  <div>
-                    <div className="text-xs font-bold text-white">{sch.label}</div>
-                    <div className="text-[10px] text-slate-400">{sch.duration_sec} detik</div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onToggleSchedule(sch.id, !sch.enabled)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                      sch.enabled
-                        ? 'bg-emerald-400/20 text-emerald-300'
-                        : 'bg-white/5 text-slate-400'
-                    }`}
-                  >
-                    {sch.enabled ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteSchedule(sch.id)}
-                    className="rounded-lg bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
-                    aria-label="Hapus"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+          <div className="lg:col-span-2">
+            <label className="mb-1 block text-[11px] text-slate-400">Jam (24h)</label>
+            <button
+              type="button"
+              onClick={() => setClockTarget('feed')}
+              className="flex w-full items-center justify-between rounded-xl border border-[#7cf5c8]/40 bg-[#7cf5c8]/10 px-3 py-2 font-mono text-sm font-bold text-[#b9ffe6]"
+            >
+              <span>{newTime}</span>
+              <Clock className="h-4 w-4 text-[#7cf5c8]" />
+            </button>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="mb-1 block text-[11px] text-slate-400">Durasi</label>
+            <button
+              type="button"
+              onClick={() => setNumberTarget('feedDuration')}
+              className="flex w-full items-center justify-between rounded-xl border border-white/15 bg-black/30 px-3 py-2 font-mono text-sm font-bold text-white hover:border-[#7cf5c8]/50"
+            >
+              <span>{newDuration} dtk</span>
+              <ChevronRight className="h-4 w-4 text-slate-400" />
+            </button>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="mb-1 block text-[11px] text-slate-400">Label</label>
+            <input
+              type="text"
+              value={newLabel}
+              onChange={(e) => setNewLabel(e.target.value)}
+              placeholder="Label jadwal"
+              className="w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white outline-none focus:border-[#7cf5c8]"
+            />
+          </div>
+
+          <div className="lg:col-span-2">
+            <button
+              type="submit"
+              className="bio-btn-primary inline-flex w-full items-center justify-center gap-1 rounded-xl px-4 py-2.5 text-xs"
+            >
+              <Plus className="h-4 w-4" />
+              Tambah
+            </button>
+          </div>
+        </form>
+
+        {/* 2 Kolom Jadwal: Pakan Pelet & Pakan Wolffia */}
+        <div className="grid gap-4 md:grid-cols-2">
+          {/* Kolom 1: Jadwal Pakan Pelet */}
+          <div className="rounded-2xl border border-sky-400/25 bg-sky-400/[0.04] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
+                <Fish className="h-4 w-4" />
+                Jadwal Pakan Pelet (Servo GPIO 23)
               </div>
-            ))}
+              <span className="text-[11px] text-slate-400">{peletSchedules.length} jadwal</span>
+            </div>
+            <div className="space-y-2">
+              {peletSchedules.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-500">Belum ada jadwal pelet.</p>
+              ) : (
+                peletSchedules.map((sch) => (
+                  <div
+                    key={sch.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="rounded-lg bg-sky-400/15 px-2.5 py-1 font-mono text-sm font-bold text-sky-300">
+                        {sch.feed_time}
+                      </span>
+                      <div>
+                        <div className="text-xs font-bold text-white">{sch.label}</div>
+                        <div className="text-[10px] text-slate-400">
+                          Buka servo {sch.duration_sec} detik
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleSchedule(sch.id, !sch.enabled)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                          sch.enabled
+                            ? 'bg-emerald-400/20 text-emerald-300'
+                            : 'bg-white/5 text-slate-400'
+                        }`}
+                      >
+                        {sch.enabled ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSchedule(sch.id)}
+                        className="rounded-lg bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                        aria-label="Hapus"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Kolom 2: Jadwal Pakan Wolffia */}
+          <div className="rounded-2xl border border-[#7cf5c8]/25 bg-[#7cf5c8]/[0.04] p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#7cf5c8]">
+                <Leaf className="h-4 w-4" />
+                Jadwal Pakan Wolffia (Pompa Feed GPIO 27)
+              </div>
+              <span className="text-[11px] text-slate-400">{wolffiaSchedules.length} jadwal</span>
+            </div>
+            <div className="space-y-2">
+              {wolffiaSchedules.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-500">Belum ada jadwal Wolffia.</p>
+              ) : (
+                wolffiaSchedules.map((sch) => (
+                  <div
+                    key={sch.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="rounded-lg bg-[#7cf5c8]/15 px-2.5 py-1 font-mono text-sm font-bold text-[#7cf5c8]">
+                        {sch.feed_time}
+                      </span>
+                      <div>
+                        <div className="text-xs font-bold text-white">{sch.label}</div>
+                        <div className="text-[10px] text-slate-400">
+                          Pompa feed {sch.duration_sec} detik
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleSchedule(sch.id, !sch.enabled)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                          sch.enabled
+                            ? 'bg-emerald-400/20 text-emerald-300'
+                            : 'bg-white/5 text-slate-400'
+                        }`}
+                      >
+                        {sch.enabled ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSchedule(sch.id)}
+                        className="rounded-lg bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                        aria-label="Hapus"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -920,7 +1205,7 @@ export default function ControlTab({
         }}
       />
 
-      {/* Glowing Number Picker Popup (Tanpa Keyboard!) */}
+      {/* Glowing Vertical Wheel Number Picker */}
       {activeNumberCfg && (
         <NumberPickerModal
           open={Boolean(numberTarget)}
@@ -945,6 +1230,9 @@ export default function ControlTab({
             if (target === 'heaterDurationMin') setHeaterDurationMin(pickedVal);
             if (target === 'harvestPumpSec') setHarvestPumpSec(pickedVal);
             if (target === 'servoHarvestSec') setServoHarvestSec(pickedVal);
+            if (target === 'servoFeedCloseDeg') setServoFeedCloseDeg(pickedVal);
+            if (target === 'servoFeedOpenDeg') setServoFeedOpenDeg(pickedVal);
+            if (target === 'servoFeedSec') setServoFeedSec(pickedVal);
             if (target === 'checksPerDay') setChecksPerDay(pickedVal);
             if (target === 'photoPerDay') setPhotoPerDay(pickedVal);
 
