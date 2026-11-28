@@ -96,6 +96,7 @@ export default function ControlTab({
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedToast, setSavedToast] = useState('');
+  const [controlError, setControlError] = useState('');
   const [servoTestMsg, setServoTestMsg] = useState('');
 
   // IP Settings State
@@ -155,10 +156,13 @@ export default function ControlTab({
 
   const handleSaveSettings = async (overrideMode = mode) => {
     setSavingSettings(true);
+    setControlError('');
     try {
       await onSaveSettings(buildSettingsPayload(overrideMode));
       setSavedToast('Pengaturan tersimpan!');
       setTimeout(() => setSavedToast(''), 2500);
+    } catch (err) {
+      setControlError(err?.message || 'Gagal menyimpan pengaturan ke Supabase.');
     } finally {
       setSavingSettings(false);
     }
@@ -205,15 +209,20 @@ export default function ControlTab({
   };
 
   const handleToggleDevice = async (dev) => {
-    if (mode === 'auto') {
-      const ok = window.confirm(
-        `Sistem di Mode Otomatis. Override ${dev.label} dan beralih ke Mode Manual?`
-      );
-      if (!ok) return;
-      setMode('manual');
-      await onSaveSettings(buildSettingsPayload('manual'));
+    setControlError('');
+    try {
+      if (mode === 'auto') {
+        const ok = window.confirm(
+          `Sistem di Mode Otomatis. Override ${dev.label} dan beralih ke Mode Manual?`
+        );
+        if (!ok) return;
+        setMode('manual');
+        await onSaveSettings(buildSettingsPayload('manual'));
+      }
+      await onToggleActuator(dev.id, !dev.state);
+    } catch (err) {
+      setControlError(err?.message || `Gagal mengubah status ${dev.label}.`);
     }
-    await onToggleActuator(dev.id, !dev.state);
   };
 
   const handleAddSched = async (e) => {
@@ -252,6 +261,12 @@ export default function ControlTab({
           </span>
         )}
       </div>
+
+      {controlError && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-100">
+          {controlError}
+        </div>
+      )}
 
       {/* 1. Koneksi IP Perangkat + Status Online/Offline */}
       <form onSubmit={handleSaveIps} className="bio-glass-strong rounded-2xl p-5">

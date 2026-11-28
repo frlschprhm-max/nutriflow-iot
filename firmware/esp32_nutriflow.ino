@@ -123,7 +123,7 @@ String supabaseRequest(const String& path, const String& method, const String& b
   WiFiClientSecure client;
   client.setInsecure();
   HTTPClient http;
-  http.setTimeout(4000);
+  http.setTimeout(8000);
   http.begin(client, SUPABASE_URL + path);
   http.addHeader("apikey", SUPABASE_ANON_KEY);
   http.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
@@ -136,6 +136,9 @@ String supabaseRequest(const String& path, const String& method, const String& b
   else code = http.GET();
 
   String response = (code > 0) ? http.getString() : "";
+  if (code <= 0 || code >= 400) {
+    Serial.printf("[SB HTTP %d] %s -> %s\n", code, path.c_str(), response.c_str());
+  }
   http.end();
   server.handleClient();
   return response;
@@ -156,7 +159,10 @@ void setActuatorState(const char* id, bool on, bool syncToCloud = false) {
           servoHarvest360.write(on ? dirAngle : 90);
         }
       } else {
-        digitalWrite(actuators[i].pin, on ? RELAY_ON : RELAY_OFF);
+        int level = on ? RELAY_ON : RELAY_OFF;
+        digitalWrite(actuators[i].pin, level);
+        Serial.printf("[AKTUATOR] %s (GPIO %d) -> %s (%s)\n",
+                      id, actuators[i].pin, on ? "ON" : "OFF", level == HIGH ? "HIGH" : "LOW");
       }
 
       if (syncToCloud) {
@@ -342,17 +348,17 @@ int hmToMinutes(const String& hm) {
 }
 
 void pollCloudState() {
-  // 1. Ambil seluruh konfigurasi settings dari Supabase
-  String settingsJson = supabaseRequest(
-    "/rest/v1/settings?id=eq.1&select=mode,sensor_interval_min,growlight_on,growlight_off,"
-    "harvest_trigger_pct,harvest_pump_sec,heater_duration_min,servo_harvest_sec,servo_harvest_reverse",
-    "GET"
-  );
+  // 1. Ambil seluruh konfigurasi settings dari Supabase (pakai select=* agar tetap aman walau kolom baru belum dibuat)
+  String settingsJson = supabaseRequest("/rest/v1/settings?id=eq.1&select=*", "GET");
   if (settingsJson.length() > 2) {
-    StaticJsonDocument<512> doc;
-    if (!deserializeJson(doc, settingsJson) && doc.size() > 0) {
+    StaticJsonDocument<768> doc;
+    if (!deserializeJson(doc, settingsJson) && doc.is<JsonArray>() && doc.size() > 0) {
       JsonObject s = doc[0];
-      opMode              = s["mode"] | "auto";
+      String nextMode     = s["mode"] | "auto";
+      if (nextMode != opMode) {
+        Serial.println("[MODE] Berubah ke: " + nextMode);
+      }
+      opMode              = nextMode;
       sensorIntervalMin   = max(1, (int)(s["sensor_interval_min"] | 5));
       growlightOnHM       = s["growlight_on"] | "06:00";
       growlightOffHM      = s["growlight_off"] | "18:00";
@@ -369,9 +375,11 @@ void pollCloudState() {
     String actJson = supabaseRequest("/rest/v1/actuator_controls?select=id,state", "GET");
     if (actJson.length() > 2) {
       DynamicJsonDocument doc(2048);
-      if (!deserializeJson(doc, actJson)) {
+      if (!deserializeJson(doc, actJson) && doc.is<JsonArray>()) {
         for (JsonObject row : doc.as<JsonArray>()) {
-          setActuatorState(row["id"], row["state"], false);
+          const char* id = row["id"] | "";
+          bool st = row["state"] | false;
+          setActuatorState(id, st, false);
         }
       }
     }

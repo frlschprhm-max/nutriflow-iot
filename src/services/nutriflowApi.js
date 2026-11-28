@@ -53,7 +53,25 @@ export async function updateSystemSettings(payload) {
   const { error } = await supabase
     .from('settings')
     .upsert({ id: 1, ...payload, updated_at: new Date().toISOString() }, { onConflict: 'id' });
-  if (error) throw error;
+  if (error) {
+    // Fallback jika kolom tambahan pada schema.sql terbaru belum dijalankan di Supabase
+    if (error.message && (error.message.includes('column') || error.code === 'PGRST204' || error.code === '42703')) {
+      const corePayload = {
+        id: 1,
+        mode: payload.mode,
+        sensor_checks_per_day: payload.sensor_checks_per_day,
+        sensor_interval_min: payload.sensor_interval_min,
+        photo_per_day: payload.photo_per_day,
+      };
+      const { error: fallbackErr } = await supabase
+        .from('settings')
+        .upsert(corePayload, { onConflict: 'id' });
+      if (fallbackErr) throw fallbackErr;
+      return { partial: true };
+    }
+    throw error;
+  }
+  return { partial: false };
 }
 
 export async function createSchedule({ feed_time, duration_sec, label }) {
