@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Check, Minus, Plus, SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronUp, SlidersHorizontal, X } from 'lucide-react';
+
+const ITEM_HEIGHT = 48; // px per wheel row
 
 export default function NumberPickerModal({
   open,
@@ -9,24 +11,80 @@ export default function NumberPickerModal({
   min = 1,
   max = 100,
   step = 1,
+  options = null, // Optional curated array of { value, sublabel? }
   presets = [],
   accent = 'mint', // 'mint' | 'cyan' | 'amber' | 'purple'
   onClose,
   onConfirm,
 }) {
-  const [val, setVal] = useState(Number(initialValue) || min);
+  const wheelRef = useRef(null);
+  const scrollTimerRef = useRef(null);
+
+  const items = useMemo(() => {
+    if (Array.isArray(options) && options.length > 0) {
+      return options.map((opt) =>
+        typeof opt === 'object' ? opt : { value: opt, sublabel: '' }
+      );
+    }
+    const list = [];
+    for (let v = min; v <= max; v += step) {
+      list.push({ value: v, sublabel: '' });
+    }
+    return list;
+  }, [options, min, max, step]);
+
+  const findClosestIndex = (targetVal) => {
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    items.forEach((item, idx) => {
+      const diff = Math.abs(item.value - Number(targetVal));
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = idx;
+      }
+    });
+    return bestIdx;
+  };
+
+  const [selectedIdx, setSelectedIdx] = useState(() => findClosestIndex(initialValue));
+
+  const scrollToIndex = (idx, smooth = true) => {
+    const el = wheelRef.current;
+    if (!el) return;
+    const clampedIdx = Math.max(0, Math.min(items.length - 1, idx));
+    el.scrollTo({
+      top: clampedIdx * ITEM_HEIGHT,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+    setSelectedIdx(clampedIdx);
+  };
 
   useEffect(() => {
-    if (open) {
-      const clamped = Math.min(max, Math.max(min, Number(initialValue) || min));
-      setVal(clamped);
-    }
-  }, [open, initialValue, min, max]);
+    if (!open) return;
+    const idx = findClosestIndex(initialValue);
+    setSelectedIdx(idx);
+    requestAnimationFrame(() => {
+      scrollToIndex(idx, false);
+    });
+  }, [open, initialValue, items.length]);
 
   if (!open) return null;
 
-  const clamp = (n) => Math.min(max, Math.max(min, n));
-  const bigStep = max >= 100 ? 10 : max >= 30 ? 5 : 2;
+  const currentItem = items[selectedIdx] || items[0];
+
+  const handleWheelScroll = () => {
+    const el = wheelRef.current;
+    if (!el) return;
+    const rawIdx = Math.round(el.scrollTop / ITEM_HEIGHT);
+    const clampedIdx = Math.max(0, Math.min(items.length - 1, rawIdx));
+    if (clampedIdx !== selectedIdx) {
+      setSelectedIdx(clampedIdx);
+    }
+    clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      el.scrollTo({ top: clampedIdx * ITEM_HEIGHT, behavior: 'smooth' });
+    }, 90);
+  };
 
   const accentBadge =
     accent === 'amber'
@@ -39,17 +97,19 @@ export default function NumberPickerModal({
 
   const textGlow =
     accent === 'amber'
-      ? 'text-amber-300'
+      ? 'text-amber-300 drop-shadow-[0_0_12px_rgba(252,211,77,0.45)]'
       : accent === 'purple'
-      ? 'text-purple-300'
+      ? 'text-purple-300 drop-shadow-[0_0_12px_rgba(216,180,254,0.45)]'
       : accent === 'cyan'
-      ? 'text-[#7aa2ff]'
-      : 'text-[#7cf5c8]';
+      ? 'text-[#7aa2ff] drop-shadow-[0_0_12px_rgba(122,162,255,0.45)]'
+      : 'text-[#7cf5c8] drop-shadow-[0_0_12px_rgba(124,245,200,0.45)]';
+
+  const rangeMin = items[0]?.value ?? min;
+  const rangeMax = items[items.length - 1]?.value ?? max;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
-      <div className="bio-glass-strong relative w-full max-w-[360px] overflow-hidden rounded-[28px] border border-[#7cf5c8]/30 p-6 shadow-2xl shadow-[#7cf5c8]/20">
-        {/* Ambient top glow */}
+      <div className="bio-glass-strong relative w-full max-w-[350px] overflow-hidden rounded-[28px] border border-[#7cf5c8]/30 p-6 shadow-2xl shadow-[#7cf5c8]/20">
         <div className="pointer-events-none absolute -top-16 left-1/2 h-32 w-56 -translate-x-1/2 rounded-full bg-[#7cf5c8]/20 blur-[55px]" />
 
         {/* Header */}
@@ -63,93 +123,114 @@ export default function NumberPickerModal({
             <X className="h-4 w-4" />
           </button>
 
-          <div className="flex items-center gap-1.5 text-center font-display text-sm font-bold text-white">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#7cf5c8]" />
-            <span>{title}</span>
+          <div className="flex flex-col items-center">
+            <div className="flex items-center gap-1.5 font-display text-sm font-bold text-white">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#7cf5c8]" />
+              <span>{title}</span>
+            </div>
+            <span className="mt-0.5 text-[10px] text-slate-400">
+              Batas: {rangeMin} – {rangeMax} {unit}
+            </span>
           </div>
 
           <button
             type="button"
-            onClick={() => onConfirm(val)}
+            onClick={() => onConfirm(currentItem.value)}
             className={`flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br shadow-lg transition hover:scale-105 ${accentBadge}`}
-            aria-label="Simpan angka"
+            aria-label="Konfirmasi"
           >
             <Check className="h-5 w-5 stroke-[2.6]" />
           </button>
         </div>
 
-        {/* Big Glowing Readout */}
-        <div className="mt-6 flex flex-col items-center">
-          <div className="flex items-baseline gap-2 rounded-2xl border border-white/10 bg-black/40 px-7 py-4 shadow-[inset_0_0_24px_rgba(124,245,200,0.08)]">
-            <span className={`font-mono text-5xl font-extrabold tracking-tight ${textGlow}`}>
-              {val}
-            </span>
-            {unit && <span className="text-sm font-bold uppercase text-slate-400">{unit}</span>}
+        {/* Vertical Wheel Drum (Time-Wheel Straight Version) */}
+        <div className="mt-5 flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => scrollToIndex(selectedIdx - 1)}
+            disabled={selectedIdx <= 0}
+            className="flex h-11 w-11 items-center justify-center rounded-2xl border border-white/15 bg-white/5 text-slate-200 transition hover:border-[#7cf5c8]/50 disabled:opacity-30"
+            aria-label="Kurangi"
+          >
+            <ChevronUp className="h-5 w-5" />
+          </button>
+
+          <div className="relative h-[240px] w-48 overflow-hidden rounded-2xl border border-white/10 bg-[#050b1a]/90 shadow-[inset_0_0_28px_rgba(0,0,0,0.65)]">
+            {/* Top & Bottom Fade Masks */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-20 bg-gradient-to-b from-[#050b1a] via-[#050b1a]/80 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-20 bg-gradient-to-t from-[#050b1a] via-[#050b1a]/80 to-transparent" />
+
+            {/* Center Highlight Bar */}
+            <div className="pointer-events-none absolute inset-x-2 top-1/2 z-10 h-[48px] -translate-y-1/2 rounded-xl border border-[#7cf5c8]/40 bg-[#7cf5c8]/10 shadow-[0_0_20px_rgba(124,245,200,0.12)]" />
+
+            {/* Scrollable Snap List */}
+            <div
+              ref={wheelRef}
+              onScroll={handleWheelScroll}
+              className="h-full snap-y snap-mandatory overflow-y-auto scroll-smooth"
+              style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+            >
+              {/* Top padding = 2 rows */}
+              <div style={{ height: `${ITEM_HEIGHT * 2}px` }} />
+
+              {items.map((item, idx) => {
+                const dist = Math.abs(idx - selectedIdx);
+                const isSelected = idx === selectedIdx;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => scrollToIndex(idx)}
+                    style={{ height: `${ITEM_HEIGHT}px` }}
+                    className={`flex w-full snap-center items-center justify-center gap-1.5 font-mono transition-all duration-150 ${
+                      isSelected
+                        ? `scale-110 text-2xl font-extrabold ${textGlow}`
+                        : dist === 1
+                        ? 'scale-95 text-base font-semibold text-slate-300 opacity-70'
+                        : 'scale-90 text-sm text-slate-500 opacity-40'
+                    }`}
+                  >
+                    <span>{item.value}</span>
+                    <span className="text-xs font-semibold opacity-80">{unit}</span>
+                    {item.sublabel && (
+                      <span className="ml-1 text-[10px] font-sans font-normal text-slate-400">
+                        {item.sublabel}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* Bottom padding = 2 rows */}
+              <div style={{ height: `${ITEM_HEIGHT * 2}px` }} />
+            </div>
           </div>
-          <span className="mt-2 text-[11px] text-slate-400">
-            Rentang: {min} – {max} {unit}
-          </span>
-        </div>
 
-        {/* Stepper Controls */}
-        <div className="mt-5 grid grid-cols-4 gap-2">
           <button
             type="button"
-            onClick={() => setVal((v) => clamp(v - bigStep))}
-            className="rounded-xl border border-white/15 bg-white/5 py-2.5 font-mono text-xs font-bold text-slate-300 transition hover:border-[#7cf5c8]/45 hover:text-white"
+            onClick={() => scrollToIndex(selectedIdx + 1)}
+            disabled={selectedIdx >= items.length - 1}
+            className="flex h-11 w-11 items-center justify-center rounded-2xl border border-white/15 bg-white/5 text-slate-200 transition hover:border-[#7cf5c8]/50 disabled:opacity-30"
+            aria-label="Tambah"
           >
-            −{bigStep}
-          </button>
-          <button
-            type="button"
-            onClick={() => setVal((v) => clamp(v - step))}
-            className="flex items-center justify-center rounded-xl border border-white/20 bg-white/10 py-2.5 text-white transition hover:border-[#7cf5c8]"
-          >
-            <Minus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setVal((v) => clamp(v + step))}
-            className="flex items-center justify-center rounded-xl border border-white/20 bg-white/10 py-2.5 text-white transition hover:border-[#7cf5c8]"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setVal((v) => clamp(v + bigStep))}
-            className="rounded-xl border border-white/15 bg-white/5 py-2.5 font-mono text-xs font-bold text-slate-300 transition hover:border-[#7cf5c8]/45 hover:text-white"
-          >
-            +{bigStep}
+            <ChevronDown className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Interactive Slider */}
-        <div className="mt-5 px-1">
-          <input
-            type="range"
-            min={min}
-            max={max}
-            step={step}
-            value={val}
-            onChange={(e) => setVal(Number(e.target.value))}
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-white/15 accent-[#7cf5c8]"
-          />
-        </div>
-
-        {/* Quick Preset Chips */}
+        {/* Presets */}
         {presets.length > 0 && (
           <div className="mt-5">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            <div className="mb-2 text-center text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Pilihan Cepat
             </div>
             <div className="grid grid-cols-3 gap-2">
               {presets.map((p) => {
-                const active = val === p;
+                const active = currentItem.value === p;
                 return (
                   <button
                     key={p}
                     type="button"
-                    onClick={() => setVal(clamp(p))}
+                    onClick={() => scrollToIndex(findClosestIndex(p))}
                     className={`rounded-xl py-2 font-mono text-xs font-bold transition ${
                       active
                         ? `bg-gradient-to-r shadow-md ${accentBadge}`
@@ -163,6 +244,10 @@ export default function NumberPickerModal({
             </div>
           </div>
         )}
+
+        <p className="mt-4 text-center text-[11px] text-slate-400">
+          Gulir ke atas/bawah atau ketuk angka untuk memilih
+        </p>
       </div>
     </div>
   );

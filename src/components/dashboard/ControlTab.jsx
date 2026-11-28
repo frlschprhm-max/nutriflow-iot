@@ -72,7 +72,7 @@ const NUMBER_CONFIGS = {
   harvestTriggerPct: {
     title: 'Ambang Panen Wolffia',
     unit: '%',
-    min: 10,
+    min: 50,
     max: 100,
     step: 1,
     presets: [75, 80, 85, 90, 95, 100],
@@ -82,16 +82,16 @@ const NUMBER_CONFIGS = {
     title: 'Durasi Lampu Pijar',
     unit: 'mnt',
     min: 1,
-    max: 240,
+    max: 180,
     step: 1,
-    presets: [15, 30, 45, 60, 90, 120],
+    presets: [1, 15, 30, 60, 90, 120],
     accent: 'amber',
   },
   harvestPumpSec: {
     title: 'Durasi Pompa Panen',
     unit: 'dtk',
     min: 1,
-    max: 120,
+    max: 60,
     step: 1,
     presets: [5, 10, 15, 20, 30, 45],
     accent: 'mint',
@@ -100,25 +100,35 @@ const NUMBER_CONFIGS = {
     title: 'Durasi Putar Servo 360°',
     unit: 'dtk',
     min: 1,
-    max: 30,
+    max: 15,
     step: 1,
     presets: [1, 2, 3, 5, 8, 10],
     accent: 'purple',
   },
   checksPerDay: {
-    title: 'Cek Sensor per Hari',
-    unit: 'x/hr',
-    min: 1,
+    title: 'Cek Sensor Air / Hari',
+    unit: 'x',
+    min: 12,
     max: 1440,
-    step: 1,
-    presets: [24, 48, 96, 144, 288, 720],
+    options: [
+      { value: 12, sublabel: '(2 jam)' },
+      { value: 24, sublabel: '(1 jam)' },
+      { value: 48, sublabel: '(30 mnt)' },
+      { value: 96, sublabel: '(15 mnt)' },
+      { value: 144, sublabel: '(10 mnt)' },
+      { value: 288, sublabel: '(5 mnt)' },
+      { value: 480, sublabel: '(3 mnt)' },
+      { value: 720, sublabel: '(2 mnt)' },
+      { value: 1440, sublabel: '(1 mnt)' },
+    ],
+    presets: [24, 48, 96, 144, 288, 1440],
     accent: 'cyan',
   },
   photoPerDay: {
-    title: 'Foto Kamera per Hari',
-    unit: 'x/hr',
+    title: 'Foto Kamera / Hari',
+    unit: 'x',
     min: 1,
-    max: 48,
+    max: 24,
     step: 1,
     presets: [1, 2, 4, 6, 12, 24],
     accent: 'cyan',
@@ -127,7 +137,7 @@ const NUMBER_CONFIGS = {
     title: 'Durasi Pakan Ikan',
     unit: 'dtk',
     min: 1,
-    max: 60,
+    max: 30,
     step: 1,
     presets: [2, 3, 5, 8, 10, 15],
     accent: 'mint',
@@ -683,10 +693,10 @@ export default function ControlTab({
               </div>
               <div>
                 <h3 className="font-display text-base font-bold text-white">
-                  Frekuensi Cek Sensor &amp; Foto
+                  Frekuensi Log Sensor &amp; Foto Otomatis
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Cek tiap {computedIntervalMin} mnt · Foto tiap{' '}
+                  Simpan data grafik tiap {computedIntervalMin} mnt · Foto otomatis tiap{' '}
                   {(24 / Math.max(1, Number(photoPerDay) || 1)).toFixed(1)} jam
                 </p>
               </div>
@@ -919,6 +929,7 @@ export default function ControlTab({
           min={activeNumberCfg.min}
           max={activeNumberCfg.max}
           step={activeNumberCfg.step}
+          options={activeNumberCfg.options || null}
           presets={activeNumberCfg.presets}
           accent={activeNumberCfg.accent}
           initialValue={currentNumberValue}
