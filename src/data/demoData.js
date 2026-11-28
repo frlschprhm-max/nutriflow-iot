@@ -25,6 +25,7 @@ export const INITIAL_SETTINGS = {
   harvest_pump_sec: 10,
   heater_duration_min: 60,
   servo_harvest_sec: 3,
+  servo_harvest_back_sec: 3,
   servo_harvest_reverse: false,
   servo_feed_open_deg: 90,
   servo_feed_close_deg: 0,

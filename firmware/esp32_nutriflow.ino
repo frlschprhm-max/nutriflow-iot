@@ -90,6 +90,7 @@ float harvestTriggerPct = 90.0f;
 int harvestPumpSec = 10;
 int heaterDurationMin = 60;
 int servoHarvestSec = 3;
+int servoHarvestBackSec = 3;
 bool servoHarvestReverse = false;
 int servoFeedOpenDeg = 90;
 int servoFeedCloseDeg = 0;
@@ -154,27 +155,28 @@ String supabaseRequest(const String& path, const String& method, const String& b
 void runServo360SweepCycle() {
   int fwdUs = servoHarvestReverse ? 1000 : 2000;
   int backUs = servoHarvestReverse ? 2000 : 1000;
-  unsigned long spinMs = (unsigned long)max(1, servoHarvestSec) * 1000UL;
+  unsigned long fwdMs = (unsigned long)max(1, servoHarvestSec) * 1000UL;
+  unsigned long backMs = (unsigned long)max(1, servoHarvestBackSec) * 1000UL;
 
   Serial.printf("[SERVO 360] Putar maju (%d us) selama %d detik...\n", fwdUs, servoHarvestSec);
   actuators[8].state = true;
   servoHarvest360.attach(18, 500, 2500);
   servoHarvest360.writeMicroseconds(fwdUs);
-  delay(spinMs);
+  delay(fwdMs);
 
   servoHarvest360.writeMicroseconds(1500);
   delay(250);
 
-  Serial.printf("[SERVO 360] Putar balik (%d us) selama %d detik...\n", backUs, servoHarvestSec);
+  Serial.printf("[SERVO 360] Putar mundur (%d us) selama %d detik...\n", backUs, servoHarvestBackSec);
   servoHarvest360.writeMicroseconds(backUs);
-  delay(spinMs);
+  delay(backMs);
 
   servoHarvest360.writeMicroseconds(1500);
   delay(100);
   servoHarvest360.detach(); // Lepas sinyal PWM agar servo 360 berhenti total 100%
   actuators[8].state = false;
   supabaseRequest("/rest/v1/actuator_controls?id=eq.servo_harvest", "PATCH", "{\"state\":false}");
-  Serial.println("[SERVO 360] Selesai & berhenti.");
+  Serial.println("[SERVO 360] Selesai & panel dikembalikan OFF.");
 }
 
 void runServoFeedCycle(int durationSec) {
@@ -276,7 +278,7 @@ void updateHarvestStateMachine() {
       phaseStartMs = millis();
     }
   } else if (harvestPhase == HARVEST_SWEEP_BACK) {
-    if (elapsed >= (unsigned long)max(1, servoHarvestSec) * 1000UL) {
+    if (elapsed >= (unsigned long)max(1, servoHarvestBackSec) * 1000UL) {
       servoHarvest360.writeMicroseconds(1500);
       delay(100);
       servoHarvest360.detach();
@@ -329,9 +331,9 @@ void handleActuatorEndpoint() {
   String id = server.arg("id");
   bool on = (server.arg("state") == "1" || server.arg("state") == "true");
   opMode = "manual";
-  setActuatorState(id.c_str(), on, false);
   Serial.printf("[LAN CMD] %s -> %s\n", id.c_str(), on ? "ON" : "OFF");
   server.send(200, "application/json", "{\"ok\":true}");
+  setActuatorState(id.c_str(), on, false);
 }
 
 void handleModeEndpoint() {
@@ -430,6 +432,7 @@ void pollCloudState() {
         Serial.println("[MODE] Berubah ke: " + nextMode);
       }
       int prevServoSec = servoHarvestSec;
+      int prevServoBackSec = servoHarvestBackSec;
       bool prevRev = servoHarvestReverse;
       int prevPumpSec = harvestPumpSec;
       int prevHeaterMin = heaterDurationMin;
@@ -445,6 +448,7 @@ void pollCloudState() {
       harvestPumpSec      = max(1, (int)(s["harvest_pump_sec"] | 10));
       heaterDurationMin   = max(1, (int)(s["heater_duration_min"] | 60));
       servoHarvestSec     = max(1, (int)(s["servo_harvest_sec"] | 3));
+      servoHarvestBackSec = max(1, (int)(s["servo_harvest_back_sec"] | servoHarvestSec));
       servoHarvestReverse = (bool)(s["servo_harvest_reverse"] | false);
       servoFeedOpenDeg    = constrain((int)(s["servo_feed_open_deg"] | 90), 0, 180);
       servoFeedCloseDeg   = constrain((int)(s["servo_feed_close_deg"] | 0), 0, 180);
@@ -454,12 +458,12 @@ void pollCloudState() {
         servoFeed.write(servoFeedCloseDeg);
       }
 
-      if (prevServoSec != servoHarvestSec || prevRev != servoHarvestReverse ||
-          prevPumpSec != harvestPumpSec || prevHeaterMin != heaterDurationMin ||
-          prevFeedOpen != servoFeedOpenDeg || prevFeedClose != servoFeedCloseDeg ||
-          prevFeedSec != servoFeedSec) {
-        Serial.printf("[SETTINGS] Servo360=%ds Rev=%d | Pakan=%d->%d deg (%ds) | Panen=%ds | Pijar=%dm\n",
-                      servoHarvestSec, servoHarvestReverse ? 1 : 0,
+      if (prevServoSec != servoHarvestSec || prevServoBackSec != servoHarvestBackSec ||
+          prevRev != servoHarvestReverse || prevPumpSec != harvestPumpSec ||
+          prevHeaterMin != heaterDurationMin || prevFeedOpen != servoFeedOpenDeg ||
+          prevFeedClose != servoFeedCloseDeg || prevFeedSec != servoFeedSec) {
+        Serial.printf("[SETTINGS] Servo360 Maju=%ds Mundur=%ds Rev=%d | Pakan=%d->%d deg (%ds) | Panen=%ds | Pijar=%dm\n",
+                      servoHarvestSec, servoHarvestBackSec, servoHarvestReverse ? 1 : 0,
                       servoFeedCloseDeg, servoFeedOpenDeg, servoFeedSec,
                       harvestPumpSec, heaterDurationMin);
       }

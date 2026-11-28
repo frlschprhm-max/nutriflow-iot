@@ -221,20 +221,43 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
   };
 
   const handleToggleActuator = async (id, nextState) => {
+    const cycleWaitMs =
+      id === 'servo_harvest' && nextState
+        ? (Number(settings?.servo_harvest_sec ?? 3) + Number(settings?.servo_harvest_back_sec ?? 3) + 2) *
+          1000
+        : id === 'servo_feed' && nextState
+        ? (Number(settings?.servo_feed_sec ?? 3) + 2) * 1000
+        : 0;
+
     if (isDemo) {
       setActuators((prev) =>
         prev.map((a) => (a.id === id ? { ...a, state: nextState, updated_at: new Date().toISOString() } : a))
       );
+      if (cycleWaitMs > 0) {
+        setTimeout(() => {
+          setActuators((prev) =>
+            prev.map((a) => (a.id === id ? { ...a, state: false, updated_at: new Date().toISOString() } : a))
+          );
+        }, Math.max(1500, cycleWaitMs - 1500));
+      }
       return;
     }
+
     // Kirim langsung lewat LAN (instan) + sinkronkan ke Supabase Cloud
-    if (deviceIps?.esp32MainIp) {
+    if (deviceIps?.esp32MainIp && deviceStatus?.main?.label !== 'Online (Cloud)') {
       fetch(`${deviceIps.esp32MainIp}/actuator?id=${encodeURIComponent(id)}&state=${nextState ? 1 : 0}`).catch(
         () => {}
       );
     }
     await updateActuatorState(id, nextState);
     await loadSupabaseData();
+
+    // Setelah siklus maju-mundur servo 360 atau pakan selesai di ESP32, refresh UI agar panel kembali OFF
+    if (cycleWaitMs > 0) {
+      setTimeout(() => {
+        loadSupabaseData();
+      }, cycleWaitMs + 1500);
+    }
   };
 
   const handleSaveSettings = async (nextSettings) => {

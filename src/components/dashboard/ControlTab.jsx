@@ -99,7 +99,16 @@ const NUMBER_CONFIGS = {
     accent: 'mint',
   },
   servoHarvestSec: {
-    title: 'Durasi Putar Servo 360°',
+    title: 'Putar Maju Servo 360°',
+    unit: 'dtk',
+    min: 1,
+    max: 15,
+    step: 1,
+    presets: [1, 2, 3, 5, 8, 10],
+    accent: 'purple',
+  },
+  servoHarvestBackSec: {
+    title: 'Putar Mundur Servo 360°',
     unit: 'dtk',
     min: 1,
     max: 15,
@@ -197,6 +206,9 @@ export default function ControlTab({
   const [harvestPumpSec, setHarvestPumpSec] = useState(settings?.harvest_pump_sec ?? 10);
   const [heaterDurationMin, setHeaterDurationMin] = useState(settings?.heater_duration_min ?? 60);
   const [servoHarvestSec, setServoHarvestSec] = useState(settings?.servo_harvest_sec ?? 3);
+  const [servoHarvestBackSec, setServoHarvestBackSec] = useState(
+    settings?.servo_harvest_back_sec ?? settings?.servo_harvest_sec ?? 3
+  );
   const [servoHarvestReverse, setServoHarvestReverse] = useState(
     Boolean(settings?.servo_harvest_reverse)
   );
@@ -240,6 +252,7 @@ export default function ControlTab({
       setHarvestPumpSec(settings.harvest_pump_sec ?? 10);
       setHeaterDurationMin(settings.heater_duration_min ?? 60);
       setServoHarvestSec(settings.servo_harvest_sec ?? 3);
+      setServoHarvestBackSec(settings.servo_harvest_back_sec ?? settings.servo_harvest_sec ?? 3);
       setServoHarvestReverse(Boolean(settings.servo_harvest_reverse));
       setServoFeedCloseDeg(settings.servo_feed_close_deg ?? 0);
       setServoFeedOpenDeg(settings.servo_feed_open_deg ?? 90);
@@ -271,6 +284,10 @@ export default function ControlTab({
       harvest_pump_sec: Math.max(1, Number(overrides.harvestPumpSec ?? harvestPumpSec) || 10),
       heater_duration_min: Math.max(1, Number(overrides.heaterDurationMin ?? heaterDurationMin) || 60),
       servo_harvest_sec: Math.max(1, Number(overrides.servoHarvestSec ?? servoHarvestSec) || 3),
+      servo_harvest_back_sec: Math.max(
+        1,
+        Number(overrides.servoHarvestBackSec ?? servoHarvestBackSec) || 3
+      ),
       servo_harvest_reverse: Boolean(
         overrides.servoHarvestReverse !== undefined
           ? overrides.servoHarvestReverse
@@ -335,7 +352,7 @@ export default function ControlTab({
     await commitSettings();
     if (isDemo) {
       setServoTestMsg(
-        `Simulasi: Putar ${servoHarvestReverse ? 'Reverse' : 'Normal'} ${servoHarvestSec}s → Balik ${servoHarvestSec}s`
+        `Simulasi: ${servoHarvestReverse ? 'Reverse' : 'Normal'} Maju ${servoHarvestSec}s → Mundur ${servoHarvestBackSec}s → OFF`
       );
       setTimeout(() => setServoTestMsg(''), 3500);
       return;
@@ -350,7 +367,9 @@ export default function ControlTab({
         clearTimeout(t);
         if (res.ok) {
           lanOk = true;
-          setServoTestMsg(`Tes Servo 360° (${servoHarvestSec}s) dikirim via LAN!`);
+          setServoTestMsg(
+            `Tes Servo 360° (Maju ${servoHarvestSec}s / Mundur ${servoHarvestBackSec}s) dikirim via LAN!`
+          );
         }
       } catch {
         lanOk = false;
@@ -360,7 +379,9 @@ export default function ControlTab({
     if (!lanOk) {
       try {
         await requestRemoteServoTest();
-        setServoTestMsg(`Tes Servo 360° (${servoHarvestSec}s maju & ${servoHarvestSec}s balik) dikirim via Cloud!`);
+        setServoTestMsg(
+          `Tes Servo 360° (Maju ${servoHarvestSec}s / Mundur ${servoHarvestBackSec}s) dikirim via Cloud!`
+        );
       } catch {
         setServoTestMsg('Jalankan schema.sql terbaru untuk tes Servo 360° via Cloud.');
       }
@@ -457,6 +478,8 @@ export default function ControlTab({
       ? harvestPumpSec
       : numberTarget === 'servoHarvestSec'
       ? servoHarvestSec
+      : numberTarget === 'servoHarvestBackSec'
+      ? servoHarvestBackSec
       : numberTarget === 'servoFeedCloseDeg'
       ? servoFeedCloseDeg
       : numberTarget === 'servoFeedOpenDeg'
@@ -718,21 +741,21 @@ export default function ControlTab({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             <button
               type="button"
               onClick={() => setNumberTarget('harvestPumpSec')}
               className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7cf5c8]/50"
             >
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-300">
                 <Timer className="h-3.5 w-3.5 text-[#7cf5c8]" />
                 Pompa Panen
               </div>
               <div className="mt-1.5 flex items-center justify-between">
-                <span className="font-mono text-lg font-extrabold text-[#7cf5c8]">
+                <span className="font-mono text-base font-extrabold text-[#7cf5c8]">
                   {harvestPumpSec} dtk
                 </span>
-                <ChevronRight className="h-4 w-4 text-slate-400" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </div>
             </button>
 
@@ -741,15 +764,32 @@ export default function ControlTab({
               onClick={() => setNumberTarget('servoHarvestSec')}
               className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-purple-300/50"
             >
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-300">
                 <RotateCw className="h-3.5 w-3.5 text-purple-300" />
-                Putar Servo 360°
+                Servo Maju
               </div>
               <div className="mt-1.5 flex items-center justify-between">
-                <span className="font-mono text-lg font-extrabold text-purple-300">
+                <span className="font-mono text-base font-extrabold text-purple-300">
                   {servoHarvestSec} dtk
                 </span>
-                <ChevronRight className="h-4 w-4 text-slate-400" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNumberTarget('servoHarvestBackSec')}
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-purple-300/50"
+            >
+              <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-300">
+                <RotateCcw className="h-3.5 w-3.5 text-purple-300" />
+                Servo Mundur
+              </div>
+              <div className="mt-1.5 flex items-center justify-between">
+                <span className="font-mono text-base font-extrabold text-purple-300">
+                  {servoHarvestBackSec} dtk
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </div>
             </button>
           </div>
@@ -1230,6 +1270,7 @@ export default function ControlTab({
             if (target === 'heaterDurationMin') setHeaterDurationMin(pickedVal);
             if (target === 'harvestPumpSec') setHarvestPumpSec(pickedVal);
             if (target === 'servoHarvestSec') setServoHarvestSec(pickedVal);
+            if (target === 'servoHarvestBackSec') setServoHarvestBackSec(pickedVal);
             if (target === 'servoFeedCloseDeg') setServoFeedCloseDeg(pickedVal);
             if (target === 'servoFeedOpenDeg') setServoFeedOpenDeg(pickedVal);
             if (target === 'servoFeedSec') setServoFeedSec(pickedVal);

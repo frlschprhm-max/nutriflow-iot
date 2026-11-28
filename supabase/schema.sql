@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS public.settings (
   harvest_pump_sec INT NOT NULL DEFAULT 10,
   heater_duration_min INT NOT NULL DEFAULT 60,
   servo_harvest_sec INT NOT NULL DEFAULT 3,
+  servo_harvest_back_sec INT NOT NULL DEFAULT 3,
   servo_harvest_reverse BOOLEAN NOT NULL DEFAULT FALSE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -89,6 +90,7 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS harvest_trigger_pct NUMERIC
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS harvest_pump_sec INT NOT NULL DEFAULT 10;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS heater_duration_min INT NOT NULL DEFAULT 60;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_sec INT NOT NULL DEFAULT 3;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_back_sec INT NOT NULL DEFAULT 3;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_reverse BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS esp32_last_seen TIMESTAMPTZ;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_last_seen TIMESTAMPTZ;
