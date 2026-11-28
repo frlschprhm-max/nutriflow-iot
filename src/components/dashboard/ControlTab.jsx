@@ -29,7 +29,15 @@ import {
 } from 'lucide-react';
 import CircularTimePicker from '../CircularTimePicker';
 import NumberPickerModal from '../NumberPickerModal';
+import DurationMsPickerModal from '../DurationMsPickerModal';
 import { requestRemoteFeedServoTest, requestRemoteServoTest } from '../../services/nutriflowApi';
+
+function formatSecMs(totalSec) {
+  const safe = Math.max(0.1, Number(totalSec) || 3);
+  const s = Math.floor(safe);
+  const ms = Math.round((safe - s) * 10) * 100;
+  return ms > 0 ? `${s}d ${ms}ms` : `${s} dtk`;
+}
 
 function getActuatorIcon(dev) {
   if (dev.id === 'aerator') return Wind;
@@ -231,6 +239,7 @@ export default function ControlTab({
   // Popups
   const [clockTarget, setClockTarget] = useState(null);
   const [numberTarget, setNumberTarget] = useState(null);
+  const [servoDurationTarget, setServoDurationTarget] = useState(null); // 'servoHarvestSec' | 'servoHarvestBackSec' | null
 
   // Jadwal Pakan terpisah 2 mode: 'pelet' | 'wolffia'
   const [feedScheduleType, setFeedScheduleType] = useState('pelet');
@@ -239,7 +248,7 @@ export default function ControlTab({
   const [newLabel, setNewLabel] = useState('Pelet Tambahan');
 
   useEffect(() => {
-    if (settings && !clockTarget && !numberTarget && !savingSettings) {
+    if (settings && !clockTarget && !numberTarget && !servoDurationTarget && !savingSettings) {
       setMode(settings.mode || 'auto');
       setChecksPerDay(
         settings.sensor_checks_per_day ??
@@ -258,7 +267,7 @@ export default function ControlTab({
       setServoFeedOpenDeg(settings.servo_feed_open_deg ?? 90);
       setServoFeedSec(settings.servo_feed_sec ?? 3);
     }
-  }, [settings, clockTarget, numberTarget, savingSettings]);
+  }, [settings, clockTarget, numberTarget, servoDurationTarget, savingSettings]);
 
   useEffect(() => {
     if (deviceIps) {
@@ -764,7 +773,7 @@ export default function ControlTab({
 
             <button
               type="button"
-              onClick={() => setNumberTarget('servoHarvestSec')}
+              onClick={() => setServoDurationTarget('servoHarvestSec')}
               className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-purple-300/50"
             >
               <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-300">
@@ -772,8 +781,8 @@ export default function ControlTab({
                 Servo Maju
               </div>
               <div className="mt-1.5 flex items-center justify-between">
-                <span className="font-mono text-base font-extrabold text-purple-300">
-                  {servoHarvestSec} dtk
+                <span className="font-mono text-sm font-extrabold text-purple-300">
+                  {formatSecMs(servoHarvestSec)}
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </div>
@@ -781,7 +790,7 @@ export default function ControlTab({
 
             <button
               type="button"
-              onClick={() => setNumberTarget('servoHarvestBackSec')}
+              onClick={() => setServoDurationTarget('servoHarvestBackSec')}
               className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-purple-300/50"
             >
               <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-300">
@@ -789,8 +798,8 @@ export default function ControlTab({
                 Servo Mundur
               </div>
               <div className="mt-1.5 flex items-center justify-between">
-                <span className="font-mono text-base font-extrabold text-purple-300">
-                  {servoHarvestBackSec} dtk
+                <span className="font-mono text-sm font-extrabold text-purple-300">
+                  {formatSecMs(servoHarvestBackSec)}
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </div>
@@ -1284,6 +1293,26 @@ export default function ControlTab({
           }}
         />
       )}
+      {/* Dual-Wheel Detik + Milidetik Picker untuk Servo 360° */}
+      <DurationMsPickerModal
+        open={Boolean(servoDurationTarget)}
+        title={
+          servoDurationTarget === 'servoHarvestBackSec'
+            ? 'Putar Mundur Servo 360°'
+            : 'Putar Maju Servo 360°'
+        }
+        initialTotalSeconds={
+          servoDurationTarget === 'servoHarvestBackSec' ? servoHarvestBackSec : servoHarvestSec
+        }
+        onClose={() => setServoDurationTarget(null)}
+        onConfirm={async (totalSec) => {
+          const target = servoDurationTarget;
+          setServoDurationTarget(null);
+          if (target === 'servoHarvestBackSec') setServoHarvestBackSec(totalSec);
+          else setServoHarvestSec(totalSec);
+          await commitSettings({ [target]: totalSec });
+        }}
+      />
     </div>
   );
 }
