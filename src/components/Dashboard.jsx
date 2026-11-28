@@ -240,13 +240,16 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
   const handleSaveSettings = async (nextSettings) => {
     if (isDemo) {
       setSettings((prev) => ({ ...prev, ...nextSettings }));
-      return;
+      return { partial: false };
     }
     if (deviceIps?.esp32MainIp && nextSettings?.mode) {
       fetch(`${deviceIps.esp32MainIp}/mode?value=${encodeURIComponent(nextSettings.mode)}`).catch(() => {});
     }
-    await updateSystemSettings(nextSettings);
+    // Update state optimis agar tidak mental ke nilai lama saat mengetik/memilih angka
+    setSettings((prev) => ({ ...(prev || {}), ...nextSettings }));
+    const res = await updateSystemSettings(nextSettings);
     await loadSupabaseData();
+    return res;
   };
 
   const handleAddSchedule = async (payload) => {

@@ -90,6 +90,7 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_harvest_reverse BOOLE
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS esp32_last_seen TIMESTAMPTZ;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_last_seen TIMESTAMPTZ;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS cam_capture_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS servo_test_requested BOOLEAN NOT NULL DEFAULT FALSE;
 
 INSERT INTO public.settings (
   id, mode, sensor_checks_per_day, sensor_interval_min, photo_per_day,

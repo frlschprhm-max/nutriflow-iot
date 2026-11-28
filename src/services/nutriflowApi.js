@@ -102,6 +102,14 @@ export async function requestRemoteCamCapture() {
   if (error) throw error;
 }
 
+export async function requestRemoteServoTest() {
+  const { error } = await supabase
+    .from('settings')
+    .update({ servo_test_requested: true })
+    .eq('id', 1);
+  if (error) throw error;
+}
+
 export async function insertWolffiaScan(scan) {
   const { data, error } = await supabase.from('wolffia_scans').insert(scan).select().single();
   if (error) throw error;

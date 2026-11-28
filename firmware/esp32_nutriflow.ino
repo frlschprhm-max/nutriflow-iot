@@ -389,6 +389,11 @@ void pollCloudState() {
       if (nextMode != opMode) {
         Serial.println("[MODE] Berubah ke: " + nextMode);
       }
+      int prevServoSec = servoHarvestSec;
+      bool prevRev = servoHarvestReverse;
+      int prevPumpSec = harvestPumpSec;
+      int prevHeaterMin = heaterDurationMin;
+
       opMode              = nextMode;
       sensorIntervalMin   = max(1, (int)(s["sensor_interval_min"] | 5));
       growlightOnHM       = String((const char*)(s["growlight_on"] | "06:00"));
@@ -398,6 +403,19 @@ void pollCloudState() {
       heaterDurationMin   = max(1, (int)(s["heater_duration_min"] | 60));
       servoHarvestSec     = max(1, (int)(s["servo_harvest_sec"] | 3));
       servoHarvestReverse = (bool)(s["servo_harvest_reverse"] | false);
+
+      if (prevServoSec != servoHarvestSec || prevRev != servoHarvestReverse ||
+          prevPumpSec != harvestPumpSec || prevHeaterMin != heaterDurationMin) {
+        Serial.printf("[SETTINGS] Servo=%ds Rev=%d | PompaPanen=%ds | Pijar=%dm | Trigger=%.0f%%\n",
+                      servoHarvestSec, servoHarvestReverse ? 1 : 0,
+                      harvestPumpSec, heaterDurationMin, harvestTriggerPct);
+      }
+
+      if ((bool)(s["servo_test_requested"] | false)) {
+        Serial.println("[CLOUD CMD] Menjalankan Tes Servo 360°...");
+        supabaseRequest("/rest/v1/settings?id=eq.1", "PATCH", "{\"servo_test_requested\":false}");
+        runServo360SweepCycle();
+      }
     } else {
       Serial.println("[POLL] Tabel settings kosong atau bukan array: " + settingsJson);
     }

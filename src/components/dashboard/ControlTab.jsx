@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
+  ChevronRight,
   Clock,
   Cog,
   Cpu,
@@ -24,6 +26,8 @@ import {
   Wind,
 } from 'lucide-react';
 import CircularTimePicker from '../CircularTimePicker';
+import NumberPickerModal from '../NumberPickerModal';
+import { requestRemoteServoTest } from '../../services/nutriflowApi';
 
 function getActuatorIcon(dev) {
   if (dev.id === 'aerator') return Wind;
@@ -59,12 +63,76 @@ function StatusPill({ status, onRefresh }) {
           <RefreshCw className="h-3 w-3" />
         </button>
       </div>
-      {status?.detail && (
-        <span className="text-[10px] text-slate-400">{status.detail}</span>
-      )}
+      {status?.detail && <span className="text-[10px] text-slate-400">{status.detail}</span>}
     </div>
   );
 }
+
+const NUMBER_CONFIGS = {
+  harvestTriggerPct: {
+    title: 'Ambang Panen Wolffia',
+    unit: '%',
+    min: 10,
+    max: 100,
+    step: 1,
+    presets: [75, 80, 85, 90, 95, 100],
+    accent: 'mint',
+  },
+  heaterDurationMin: {
+    title: 'Durasi Lampu Pijar',
+    unit: 'mnt',
+    min: 1,
+    max: 240,
+    step: 1,
+    presets: [15, 30, 45, 60, 90, 120],
+    accent: 'amber',
+  },
+  harvestPumpSec: {
+    title: 'Durasi Pompa Panen',
+    unit: 'dtk',
+    min: 1,
+    max: 120,
+    step: 1,
+    presets: [5, 10, 15, 20, 30, 45],
+    accent: 'mint',
+  },
+  servoHarvestSec: {
+    title: 'Durasi Putar Servo 360°',
+    unit: 'dtk',
+    min: 1,
+    max: 30,
+    step: 1,
+    presets: [1, 2, 3, 5, 8, 10],
+    accent: 'purple',
+  },
+  checksPerDay: {
+    title: 'Cek Sensor per Hari',
+    unit: 'x/hr',
+    min: 1,
+    max: 1440,
+    step: 1,
+    presets: [24, 48, 96, 144, 288, 720],
+    accent: 'cyan',
+  },
+  photoPerDay: {
+    title: 'Foto Kamera per Hari',
+    unit: 'x/hr',
+    min: 1,
+    max: 48,
+    step: 1,
+    presets: [1, 2, 4, 6, 12, 24],
+    accent: 'cyan',
+  },
+  feedDuration: {
+    title: 'Durasi Pakan Ikan',
+    unit: 'dtk',
+    min: 1,
+    max: 60,
+    step: 1,
+    presets: [2, 3, 5, 8, 10, 15],
+    accent: 'mint',
+  },
+};
 
 export default function ControlTab({
   actuators,
@@ -96,6 +164,7 @@ export default function ControlTab({
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [savedToast, setSavedToast] = useState('');
+  const [partialSchemaWarn, setPartialSchemaWarn] = useState(false);
   const [controlError, setControlError] = useState('');
   const [servoTestMsg, setServoTestMsg] = useState('');
 
@@ -104,14 +173,16 @@ export default function ControlTab({
   const [mainIpInput, setMainIpInput] = useState(deviceIps?.esp32MainIp || 'http://192.168.1.51');
   const [ipSavedMsg, setIpSavedMsg] = useState('');
 
-  // Shared 24h Circular Clock Picker target: 'feed' | 'growOn' | 'growOff' | null
-  const [clockTarget, setClockTarget] = useState(null);
+  // Popups: Circular Clock Picker & Glowing Number Picker
+  const [clockTarget, setClockTarget] = useState(null); // 'feed' | 'growOn' | 'growOff' | null
+  const [numberTarget, setNumberTarget] = useState(null); // key of NUMBER_CONFIGS
   const [newTime, setNewTime] = useState('09:00');
   const [newDuration, setNewDuration] = useState(5);
   const [newLabel, setNewLabel] = useState('Pakan Tambahan');
 
+  // Hanya sinkronkan state dari Supabase ketika popup tidak terbuka & tidak sedang menyimpan
   useEffect(() => {
-    if (settings) {
+    if (settings && !clockTarget && !numberTarget && !savingSettings) {
       setMode(settings.mode || 'auto');
       setChecksPerDay(
         settings.sensor_checks_per_day ??
@@ -126,7 +197,7 @@ export default function ControlTab({
       setServoHarvestSec(settings.servo_harvest_sec ?? 3);
       setServoHarvestReverse(Boolean(settings.servo_harvest_reverse));
     }
-  }, [settings]);
+  }, [settings, clockTarget, numberTarget, savingSettings]);
 
   useEffect(() => {
     if (deviceIps) {
@@ -135,32 +206,43 @@ export default function ControlTab({
     }
   }, [deviceIps]);
 
-  const computedIntervalMin = Math.max(
-    1,
-    Math.round(1440 / Math.max(1, Number(checksPerDay) || 1))
-  );
+  const buildSettingsPayload = (overrides = {}) => {
+    const nextChecks = Math.max(1, Number(overrides.checksPerDay ?? checksPerDay) || 24);
+    const nextInterval = Math.max(1, Math.round(1440 / nextChecks));
+    return {
+      mode: overrides.mode ?? mode,
+      sensor_checks_per_day: nextChecks,
+      sensor_interval_min: nextInterval,
+      photo_per_day: Math.max(1, Number(overrides.photoPerDay ?? photoPerDay) || 1),
+      growlight_on: overrides.growlightOn ?? growlightOn,
+      growlight_off: overrides.growlightOff ?? growlightOff,
+      harvest_trigger_pct: Math.min(
+        100,
+        Math.max(10, Number(overrides.harvestTriggerPct ?? harvestTriggerPct) || 90)
+      ),
+      harvest_pump_sec: Math.max(1, Number(overrides.harvestPumpSec ?? harvestPumpSec) || 10),
+      heater_duration_min: Math.max(1, Number(overrides.heaterDurationMin ?? heaterDurationMin) || 60),
+      servo_harvest_sec: Math.max(1, Number(overrides.servoHarvestSec ?? servoHarvestSec) || 3),
+      servo_harvest_reverse: Boolean(
+        overrides.servoHarvestReverse !== undefined
+          ? overrides.servoHarvestReverse
+          : servoHarvestReverse
+      ),
+    };
+  };
 
-  const buildSettingsPayload = (overrideMode = mode) => ({
-    mode: overrideMode,
-    sensor_checks_per_day: Math.max(1, Number(checksPerDay) || 24),
-    sensor_interval_min: computedIntervalMin,
-    photo_per_day: Math.max(1, Number(photoPerDay) || 1),
-    growlight_on: growlightOn,
-    growlight_off: growlightOff,
-    harvest_trigger_pct: Math.min(100, Math.max(10, Number(harvestTriggerPct) || 90)),
-    harvest_pump_sec: Math.max(1, Number(harvestPumpSec) || 10),
-    heater_duration_min: Math.max(1, Number(heaterDurationMin) || 60),
-    servo_harvest_sec: Math.max(1, Number(servoHarvestSec) || 3),
-    servo_harvest_reverse: Boolean(servoHarvestReverse),
-  });
-
-  const handleSaveSettings = async (overrideMode = mode) => {
+  const commitSettings = async (overrides = {}) => {
     setSavingSettings(true);
     setControlError('');
     try {
-      await onSaveSettings(buildSettingsPayload(overrideMode));
-      setSavedToast('Pengaturan tersimpan!');
-      setTimeout(() => setSavedToast(''), 2500);
+      const result = await onSaveSettings(buildSettingsPayload(overrides));
+      if (result?.partial) {
+        setPartialSchemaWarn(true);
+      } else {
+        setPartialSchemaWarn(false);
+        setSavedToast('Tersimpan ke Cloud!');
+        setTimeout(() => setSavedToast(''), 2500);
+      }
     } catch (err) {
       setControlError(err?.message || 'Gagal menyimpan pengaturan ke Supabase.');
     } finally {
@@ -170,7 +252,13 @@ export default function ControlTab({
 
   const handleModeSwitch = async (nextMode) => {
     setMode(nextMode);
-    await handleSaveSettings(nextMode);
+    await commitSettings({ mode: nextMode });
+  };
+
+  const handleToggleReverse = async () => {
+    const nextRev = !servoHarvestReverse;
+    setServoHarvestReverse(nextRev);
+    await commitSettings({ servoHarvestReverse: nextRev });
   };
 
   const handleSaveIps = async (e) => {
@@ -187,7 +275,7 @@ export default function ControlTab({
   };
 
   const handleTestServo360 = async () => {
-    await handleSaveSettings(mode);
+    await commitSettings();
     if (isDemo) {
       setServoTestMsg(
         `Simulasi: Putar ${servoHarvestReverse ? 'Reverse' : 'Normal'} ${servoHarvestSec}s → Balik ${servoHarvestSec}s`
@@ -195,17 +283,32 @@ export default function ControlTab({
       setTimeout(() => setServoTestMsg(''), 3500);
       return;
     }
-    if (!deviceIps?.esp32MainIp) {
-      setServoTestMsg('Atur IP ESP32 Utama dulu.');
-      return;
+
+    let lanOk = false;
+    if (deviceIps?.esp32MainIp && deviceStatus?.main?.label !== 'Online (Cloud)') {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2200);
+        const res = await fetch(`${deviceIps.esp32MainIp}/test-servo`, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (res.ok) {
+          lanOk = true;
+          setServoTestMsg(`Tes Servo 360° (${servoHarvestSec}s) dikirim via LAN!`);
+        }
+      } catch {
+        lanOk = false;
+      }
     }
-    try {
-      const res = await fetch(`${deviceIps.esp32MainIp}/test-servo`);
-      setServoTestMsg(res.ok ? 'Perintah tes Servo 360° dikirim!' : `Gagal HTTP ${res.status}`);
-    } catch {
-      setServoTestMsg('ESP32 Utama offline di jaringan LAN.');
+
+    if (!lanOk) {
+      try {
+        await requestRemoteServoTest();
+        setServoTestMsg(`Perintah Tes Servo 360° (${servoHarvestSec}s) dikirim via Cloud!`);
+      } catch {
+        setServoTestMsg('Jalankan schema.sql terbaru untuk tes Servo 360° via Cloud.');
+      }
     }
-    setTimeout(() => setServoTestMsg(''), 3500);
+    setTimeout(() => setServoTestMsg(''), 4000);
   };
 
   const handleToggleDevice = async (dev) => {
@@ -217,7 +320,7 @@ export default function ControlTab({
         );
         if (!ok) return;
         setMode('manual');
-        await onSaveSettings(buildSettingsPayload('manual'));
+        await commitSettings({ mode: 'manual' });
       }
       await onToggleActuator(dev.id, !dev.state);
     } catch (err) {
@@ -236,12 +339,34 @@ export default function ControlTab({
     setNewLabel('Pakan Terjadwal');
   };
 
+  const computedIntervalMin = Math.max(
+    1,
+    Math.round(1440 / Math.max(1, Number(checksPerDay) || 1))
+  );
+
   const clockInitial =
     clockTarget === 'growOn'
       ? growlightOn
       : clockTarget === 'growOff'
       ? growlightOff
       : newTime;
+
+  const currentNumberValue =
+    numberTarget === 'harvestTriggerPct'
+      ? harvestTriggerPct
+      : numberTarget === 'heaterDurationMin'
+      ? heaterDurationMin
+      : numberTarget === 'harvestPumpSec'
+      ? harvestPumpSec
+      : numberTarget === 'servoHarvestSec'
+      ? servoHarvestSec
+      : numberTarget === 'checksPerDay'
+      ? checksPerDay
+      : numberTarget === 'photoPerDay'
+      ? photoPerDay
+      : newDuration;
+
+  const activeNumberCfg = numberTarget ? NUMBER_CONFIGS[numberTarget] : null;
 
   return (
     <div className="space-y-6">
@@ -252,15 +377,28 @@ export default function ControlTab({
             Kontrol &amp; Pengaturan Sistem
           </h2>
           <p className="text-xs text-slate-400">
-            Atur IP hardware, jadwal lampu, siklus panen otomatis, servo 360°, dan kendali 10 aktuator.
+            Ketuk kartu angka atau jam untuk mengubah pengaturan tanpa keyboard — otomatis tersimpan ke Cloud.
           </p>
         </div>
         {savedToast && (
-          <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-4 py-1.5 text-xs font-bold text-emerald-200">
+          <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg shadow-emerald-400/15">
             ✓ {savedToast}
           </span>
         )}
       </div>
+
+      {partialSchemaWarn && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-400/45 bg-amber-400/12 p-4 text-xs text-amber-100">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div>
+            <strong>Kolom Pengaturan Baru Belum Ada di Supabase!</strong>
+            <p className="mt-0.5 text-amber-200/90">
+              Durasi servo 360°, pompa panen, lampu pijar, dan jadwal growlight tidak bisa disimpan permanen sebelum Anda menjalankan ulang isi file{' '}
+              <code className="rounded bg-black/40 px-1.5 py-0.5">supabase/schema.sql</code> di Supabase SQL Editor.
+            </p>
+          </div>
+        </div>
+      )}
 
       {controlError && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-100">
@@ -268,12 +406,12 @@ export default function ControlTab({
         </div>
       )}
 
-      {/* 1. Koneksi IP Perangkat + Status Online/Offline */}
+      {/* 1. Koneksi IP Perangkat */}
       <form onSubmit={handleSaveIps} className="bio-glass-strong rounded-2xl p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#7cf5c8]">
             <Wifi className="h-4 w-4" />
-            Koneksi IP Perangkat (LAN)
+            Koneksi Perangkat (LAN &amp; Cloud)
           </div>
           {ipSavedMsg && (
             <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-3 py-0.5 text-[11px] font-semibold text-emerald-200">
@@ -283,44 +421,36 @@ export default function ControlTab({
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          {/* ESP32-CAM */}
           <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-white">
                 <Camera className="h-4 w-4 text-[#7cf5c8]" />
                 ESP32-CAM
               </div>
-              <StatusPill
-                status={deviceStatus?.cam}
-                onRefresh={() => onRefreshDeviceStatus()}
-              />
+              <StatusPill status={deviceStatus?.cam} onRefresh={() => onRefreshDeviceStatus()} />
             </div>
             <input
               type="text"
               value={camIpInput}
               onChange={(e) => setCamIpInput(e.target.value)}
-              placeholder="http://192.168.1.50"
+              placeholder="http://10.43.71.57"
               className="mt-3 w-full rounded-xl border border-white/15 bg-black/35 px-3.5 py-2 font-mono text-sm text-white outline-none focus:border-[#7cf5c8]"
             />
           </div>
 
-          {/* ESP32 Utama */}
           <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-white">
                 <Cpu className="h-4 w-4 text-[#7aa2ff]" />
                 ESP32 Utama
               </div>
-              <StatusPill
-                status={deviceStatus?.main}
-                onRefresh={() => onRefreshDeviceStatus()}
-              />
+              <StatusPill status={deviceStatus?.main} onRefresh={() => onRefreshDeviceStatus()} />
             </div>
             <input
               type="text"
               value={mainIpInput}
               onChange={(e) => setMainIpInput(e.target.value)}
-              placeholder="http://192.168.1.51"
+              placeholder="http://10.43.71.136"
               className="mt-3 w-full rounded-xl border border-white/15 bg-black/35 px-3.5 py-2 font-mono text-sm text-white outline-none focus:border-[#7aa2ff]"
             />
           </div>
@@ -337,9 +467,9 @@ export default function ControlTab({
         </div>
       </form>
 
-      {/* 2. Grid Pengaturan Ringkas & Ikonik */}
+      {/* 2. Grid Pengaturan Tap-Picker Tanpa Keyboard */}
       <div className="grid gap-4 md:grid-cols-2">
-        {/* Card: Mode Operasi & Trigger Panen % */}
+        {/* Card: Mode & Ambang Panen Wolffia */}
         <div className="bio-glass rounded-2xl p-5 space-y-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#7cf5c8]/15 text-[#7cf5c8]">
@@ -347,7 +477,7 @@ export default function ControlTab({
             </div>
             <div>
               <h3 className="font-display text-base font-bold text-white">Mode &amp; Trigger Panen</h3>
-              <p className="text-[11px] text-slate-400">Pilih kontrol otomatis atau manual</p>
+              <p className="text-[11px] text-slate-400">Otomatis atau Manual</p>
             </div>
           </div>
 
@@ -376,26 +506,25 @@ export default function ControlTab({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+          <button
+            type="button"
+            onClick={() => setNumberTarget('harvestTriggerPct')}
+            className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left transition hover:border-[#7cf5c8]/50 hover:bg-[#7cf5c8]/5"
+          >
             <div className="flex items-center gap-2.5">
               <Sparkles className="h-4 w-4 text-[#7cf5c8]" />
               <div>
                 <div className="text-xs font-bold text-white">Ambang Panen Wolffia</div>
-                <div className="text-[11px] text-slate-400">Default 90% kepadatan</div>
+                <div className="text-[11px] text-slate-400">Ketuk untuk pilih % kepadatan</div>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min={10}
-                max={100}
-                value={harvestTriggerPct}
-                onChange={(e) => setHarvestTriggerPct(e.target.value)}
-                className="w-20 rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 text-center font-mono text-sm font-bold text-[#7cf5c8] outline-none focus:border-[#7cf5c8]"
-              />
-              <span className="text-xs font-bold text-slate-400">%</span>
+              <span className="rounded-lg bg-[#7cf5c8]/15 px-3 py-1 font-mono text-base font-extrabold text-[#7cf5c8]">
+                {harvestTriggerPct}%
+              </span>
+              <ChevronRight className="h-4 w-4 text-slate-400" />
             </div>
-          </div>
+          </button>
         </div>
 
         {/* Card: Jadwal Growlight & Lampu Pijar */}
@@ -408,7 +537,7 @@ export default function ControlTab({
               <h3 className="font-display text-base font-bold text-white">
                 Jadwal Growlight &amp; Lampu Pijar
               </h3>
-              <p className="text-[11px] text-slate-400">Jam fotosintesis &amp; durasi pengeringan</p>
+              <p className="text-[11px] text-slate-400">Ketuk jam atau durasi pengeringan</p>
             </div>
           </div>
 
@@ -416,7 +545,7 @@ export default function ControlTab({
             <button
               type="button"
               onClick={() => setClockTarget('growOn')}
-              className="flex items-center justify-between rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-left hover:border-[#7cf5c8]/50"
+              className="flex items-center justify-between rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-left transition hover:border-[#7cf5c8]/50"
             >
               <div>
                 <div className="text-[10px] uppercase text-slate-400">Growlight ON</div>
@@ -428,7 +557,7 @@ export default function ControlTab({
             <button
               type="button"
               onClick={() => setClockTarget('growOff')}
-              className="flex items-center justify-between rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-left hover:border-[#7aa2ff]/50"
+              className="flex items-center justify-between rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-left transition hover:border-[#7aa2ff]/50"
             >
               <div>
                 <div className="text-[10px] uppercase text-slate-400">Growlight OFF</div>
@@ -438,29 +567,28 @@ export default function ControlTab({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+          <button
+            type="button"
+            onClick={() => setNumberTarget('heaterDurationMin')}
+            className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left transition hover:border-amber-300/50 hover:bg-amber-400/5"
+          >
             <div className="flex items-center gap-2.5">
               <Flame className="h-4 w-4 text-amber-300" />
               <div>
                 <div className="text-xs font-bold text-white">Durasi Lampu Pijar</div>
-                <div className="text-[11px] text-slate-400">Default 60 menit (1 jam)</div>
+                <div className="text-[11px] text-slate-400">Default 60 mnt (1 jam)</div>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min={1}
-                max={360}
-                value={heaterDurationMin}
-                onChange={(e) => setHeaterDurationMin(e.target.value)}
-                className="w-20 rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 text-center font-mono text-sm font-bold text-amber-300 outline-none focus:border-amber-300"
-              />
-              <span className="text-xs text-slate-400">mnt</span>
+              <span className="rounded-lg bg-amber-400/15 px-3 py-1 font-mono text-base font-extrabold text-amber-300">
+                {heaterDurationMin} mnt
+              </span>
+              <ChevronRight className="h-4 w-4 text-slate-400" />
             </div>
-          </div>
+          </button>
         </div>
 
-        {/* Card: Siklus Harvest & Servo 360 Hitam */}
+        {/* Card: Pompa Harvest & Servo 360 */}
         <div className="bio-glass rounded-2xl p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -472,65 +600,63 @@ export default function ControlTab({
                   Pompa Harvest &amp; Servo 360°
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Pompa hisap (pompa lain mati) → Pijar → Servo 360°
+                  Hisap (pompa lain mati) → Pijar → Servo 360°
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={handleTestServo360}
-              className="rounded-lg border border-purple-400/40 bg-purple-400/15 px-3 py-1.5 text-[11px] font-bold text-purple-200 hover:bg-purple-400/25"
+              className="rounded-lg border border-purple-400/40 bg-purple-400/15 px-3 py-1.5 text-[11px] font-bold text-purple-200 transition hover:bg-purple-400/25"
             >
               Tes Servo 360°
             </button>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+            <button
+              type="button"
+              onClick={() => setNumberTarget('harvestPumpSec')}
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7cf5c8]/50"
+            >
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
                 <Timer className="h-3.5 w-3.5 text-[#7cf5c8]" />
-                Durasi Hisap Panen
+                Pompa Panen
               </div>
-              <div className="mt-1.5 flex items-center gap-1.5">
-                <input
-                  type="number"
-                  min={1}
-                  max={120}
-                  value={harvestPumpSec}
-                  onChange={(e) => setHarvestPumpSec(e.target.value)}
-                  className="w-full rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 font-mono text-sm font-bold text-white outline-none focus:border-[#7cf5c8]"
-                />
-                <span className="text-xs text-slate-400">dtk</span>
+              <div className="mt-1.5 flex items-center justify-between">
+                <span className="font-mono text-lg font-extrabold text-[#7cf5c8]">
+                  {harvestPumpSec} dtk
+                </span>
+                <ChevronRight className="h-4 w-4 text-slate-400" />
               </div>
-            </div>
+            </button>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+            <button
+              type="button"
+              onClick={() => setNumberTarget('servoHarvestSec')}
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-purple-300/50"
+            >
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
                 <RotateCw className="h-3.5 w-3.5 text-purple-300" />
-                Durasi Putar Servo 360°
+                Putar Servo 360°
               </div>
-              <div className="mt-1.5 flex items-center gap-1.5">
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={servoHarvestSec}
-                  onChange={(e) => setServoHarvestSec(e.target.value)}
-                  className="w-full rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 font-mono text-sm font-bold text-white outline-none focus:border-purple-300"
-                />
-                <span className="text-xs text-slate-400">dtk</span>
+              <div className="mt-1.5 flex items-center justify-between">
+                <span className="font-mono text-lg font-extrabold text-purple-300">
+                  {servoHarvestSec} dtk
+                </span>
+                <ChevronRight className="h-4 w-4 text-slate-400" />
               </div>
-            </div>
+            </button>
           </div>
 
           <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
               <RotateCcw className="h-4 w-4 text-[#7cf5c8]" />
-              Arah Putar Servo 360° (Reverse)
+              Arah Putar Servo 360°
             </div>
             <button
               type="button"
-              onClick={() => setServoHarvestReverse((v) => !v)}
+              onClick={handleToggleReverse}
               className={`rounded-full px-3.5 py-1 text-xs font-bold transition ${
                 servoHarvestReverse
                   ? 'bg-amber-400 text-slate-950'
@@ -548,7 +674,7 @@ export default function ControlTab({
           )}
         </div>
 
-        {/* Card: Frekuensi Cek Sensor & Pemotretan */}
+        {/* Card: Frekuensi Cek Sensor & Foto */}
         <div className="bio-glass flex flex-col justify-between rounded-2xl p-5">
           <div>
             <div className="flex items-center gap-2.5">
@@ -560,50 +686,51 @@ export default function ControlTab({
                   Frekuensi Cek Sensor &amp; Foto
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Cek air tiap {computedIntervalMin} mnt · Foto tiap{' '}
+                  Cek tiap {computedIntervalMin} mnt · Foto tiap{' '}
                   {(24 / Math.max(1, Number(photoPerDay) || 1)).toFixed(1)} jam
                 </p>
               </div>
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <label className="text-[11px] font-semibold text-slate-300">
-                  Cek Sensor / Hari
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={1440}
-                  value={checksPerDay}
-                  onChange={(e) => setChecksPerDay(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-white/15 bg-black/40 px-3 py-1.5 font-mono text-sm font-bold text-white outline-none focus:border-[#7cf5c8]"
-                />
-              </div>
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <label className="text-[11px] font-semibold text-slate-300">
-                  Foto Kamera / Hari
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={48}
-                  value={photoPerDay}
-                  onChange={(e) => setPhotoPerDay(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-white/15 bg-black/40 px-3 py-1.5 font-mono text-sm font-bold text-white outline-none focus:border-[#7aa2ff]"
-                />
-              </div>
+              <button
+                type="button"
+                onClick={() => setNumberTarget('checksPerDay')}
+                className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7cf5c8]/50"
+              >
+                <span className="text-[11px] font-semibold text-slate-300">Cek Sensor / Hari</span>
+                <div className="mt-1.5 flex items-center justify-between">
+                  <span className="font-mono text-lg font-extrabold text-[#7cf5c8]">
+                    {checksPerDay}x
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setNumberTarget('photoPerDay')}
+                className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:border-[#7aa2ff]/50"
+              >
+                <span className="text-[11px] font-semibold text-slate-300">Foto Kamera / Hari</span>
+                <div className="mt-1.5 flex items-center justify-between">
+                  <span className="font-mono text-lg font-extrabold text-[#7aa2ff]">
+                    {photoPerDay}x
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </div>
+              </button>
             </div>
           </div>
 
           <button
             type="button"
             disabled={savingSettings}
-            onClick={() => handleSaveSettings(mode)}
+            onClick={() => commitSettings()}
             className="bio-btn-primary mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold disabled:opacity-60"
           >
             <Save className="h-4 w-4" />
-            {savingSettings ? 'Menyimpan...' : 'Simpan Semua Pengaturan Sistem'}
+            {savingSettings ? 'Menyimpan...' : 'Simpan Semua Pengaturan'}
           </button>
         </div>
       </div>
@@ -692,15 +819,15 @@ export default function ControlTab({
                 </button>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Durasi (dtk)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={newDuration}
-                  onChange={(e) => setNewDuration(e.target.value)}
-                  className="w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-sm font-bold text-white outline-none focus:border-[#7cf5c8]"
-                />
+                <label className="mb-1 block text-[11px] text-slate-400">Durasi Pakan</label>
+                <button
+                  type="button"
+                  onClick={() => setNumberTarget('feedDuration')}
+                  className="flex w-full items-center justify-between rounded-xl border border-white/15 bg-black/30 px-3 py-2 font-mono text-sm font-bold text-white hover:border-[#7cf5c8]/50"
+                >
+                  <span>{newDuration} dtk</span>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </button>
               </div>
             </div>
             <div className="flex gap-2">
@@ -768,13 +895,52 @@ export default function ControlTab({
         open={Boolean(clockTarget)}
         initialValue={clockInitial}
         onClose={() => setClockTarget(null)}
-        onConfirm={(val) => {
-          if (clockTarget === 'growOn') setGrowlightOn(val);
-          else if (clockTarget === 'growOff') setGrowlightOff(val);
-          else if (clockTarget === 'feed') setNewTime(val);
+        onConfirm={async (val) => {
+          const target = clockTarget;
           setClockTarget(null);
+          if (target === 'growOn') {
+            setGrowlightOn(val);
+            await commitSettings({ growlightOn: val });
+          } else if (target === 'growOff') {
+            setGrowlightOff(val);
+            await commitSettings({ growlightOff: val });
+          } else if (target === 'feed') {
+            setNewTime(val);
+          }
         }}
       />
+
+      {/* Glowing Number Picker Popup (Tanpa Keyboard!) */}
+      {activeNumberCfg && (
+        <NumberPickerModal
+          open={Boolean(numberTarget)}
+          title={activeNumberCfg.title}
+          unit={activeNumberCfg.unit}
+          min={activeNumberCfg.min}
+          max={activeNumberCfg.max}
+          step={activeNumberCfg.step}
+          presets={activeNumberCfg.presets}
+          accent={activeNumberCfg.accent}
+          initialValue={currentNumberValue}
+          onClose={() => setNumberTarget(null)}
+          onConfirm={async (pickedVal) => {
+            const target = numberTarget;
+            setNumberTarget(null);
+            if (target === 'feedDuration') {
+              setNewDuration(pickedVal);
+              return;
+            }
+            if (target === 'harvestTriggerPct') setHarvestTriggerPct(pickedVal);
+            if (target === 'heaterDurationMin') setHeaterDurationMin(pickedVal);
+            if (target === 'harvestPumpSec') setHarvestPumpSec(pickedVal);
+            if (target === 'servoHarvestSec') setServoHarvestSec(pickedVal);
+            if (target === 'checksPerDay') setChecksPerDay(pickedVal);
+            if (target === 'photoPerDay') setPhotoPerDay(pickedVal);
+
+            await commitSettings({ [target]: pickedVal });
+          }}
+        />
+      )}
     </div>
   );
 }
