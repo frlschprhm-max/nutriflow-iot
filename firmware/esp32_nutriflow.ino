@@ -122,8 +122,12 @@ String supabaseRequest(const String& path, const String& method, const String& b
   server.handleClient();
   WiFiClientSecure client;
   client.setInsecure();
+  client.setHandshakeTimeout(6);
+  client.setTimeout(6);
+
   HTTPClient http;
-  http.setTimeout(8000);
+  http.setTimeout(6000);
+  http.setReuse(false);
   http.begin(client, SUPABASE_URL + path);
   http.addHeader("apikey", SUPABASE_ANON_KEY);
   http.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
@@ -137,7 +141,7 @@ String supabaseRequest(const String& path, const String& method, const String& b
 
   String response = (code > 0) ? http.getString() : "";
   if (code <= 0 || code >= 400) {
-    Serial.printf("[SB HTTP %d] %s -> %s\n", code, path.c_str(), response.c_str());
+    Serial.printf("[SB ERR %d] %s %s -> %s\n", code, method.c_str(), path.c_str(), response.c_str());
   }
   http.end();
   server.handleClient();
@@ -401,9 +405,10 @@ void pollCloudState() {
     Serial.println("[POLL] settingsJson kosong: " + settingsJson);
   }
 
-  if (millis() - lastHeartbeatMs > 15000UL) {
+  if (millis() - lastHeartbeatMs > 6000UL) {
     lastHeartbeatMs = millis();
-    Serial.printf("[HEARTBEAT] Mode=%s | IP=%s\n", opMode.c_str(), WiFi.localIP().toString().c_str());
+    Serial.printf("[HEARTBEAT] Mode=%s | IP=%s | Heap=%u\n",
+                  opMode.c_str(), WiFi.localIP().toString().c_str(), ESP.getFreeHeap());
   }
 
   // 2. Mode Manual: Sinkronisasi status 10 aktuator dari Dashboard
@@ -528,9 +533,13 @@ void setup() {
   server.begin();
 
   configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com");
-  readAndUploadSensors();
-  pollCloudState();
+  Serial.println("[READY] WebServer aktif! Memulai loop...");
+  // Biarkan loop() berjalan duluan agar WebServer langsung responsif
+  lastPollMs = millis() - 2500UL;
+  lastSensorMs = millis();
 }
+
+bool initialSensorSent = false;
 
 void loop() {
   server.handleClient();
@@ -546,9 +555,16 @@ void loop() {
   if (now - lastPollMs >= 3000UL) {
     lastPollMs = now;
     pollCloudState();
+
+    // Kirim sensor pertama kali setelah mode cloud selesai dibaca
+    if (!initialSensorSent) {
+      initialSensorSent = true;
+      lastSensorMs = now;
+      readAndUploadSensors();
+    }
   }
 
-  if (now - lastSensorMs >= (unsigned long)sensorIntervalMin * 60000UL) {
+  if (initialSensorSent && (now - lastSensorMs >= (unsigned long)sensorIntervalMin * 60000UL)) {
     lastSensorMs = now;
     readAndUploadSensors();
   }

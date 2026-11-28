@@ -82,11 +82,13 @@ void initCamera() {
   config.frame_size   = FRAMESIZE_QVGA; // 320x240
   config.jpeg_quality = 12;
   config.fb_count     = 1;
-  config.fb_location  = CAMERA_FB_IN_PSRAM;
+  config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
-    Serial.printf("Gagal inisialisasi kamera: 0x%x\n", err);
+    Serial.printf("[CAM ERR] Gagal inisialisasi kamera: 0x%x\n", err);
+  } else {
+    Serial.printf("[CAM INIT] Kamera siap! PSRAM=%s\n", psramFound() ? "ADA" : "TIDAK ADA");
   }
 }
 
@@ -94,8 +96,11 @@ void initCamera() {
 ExgMetrics analyzeWolffiaExG(camera_fb_t* fb) {
   ExgMetrics m = {0, 0, 0, 0, 0, 0, 0, "MASA TUMBUH"};
   size_t rgbBytes = (size_t)fb->width * fb->height * 3;
-  uint8_t* rgb = (uint8_t*)ps_malloc(rgbBytes);
-  if (!rgb) return m;
+  uint8_t* rgb = (uint8_t*)(psramFound() ? ps_malloc(rgbBytes) : malloc(rgbBytes));
+  if (!rgb) {
+    Serial.println("[EXG ERR] Memori RGB gagal dialokasikan.");
+    return m;
+  }
 
   if (!fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgb)) {
     free(rgb);
@@ -149,8 +154,12 @@ void uploadScanToSupabase(camera_fb_t* fb, const ExgMetrics& m) {
   String fileName = "wolffia_" + String(millis()) + ".jpg";
   WiFiClientSecure client;
   client.setInsecure();
+  client.setHandshakeTimeout(6);
+  client.setTimeout(6);
 
   HTTPClient uploadHttp;
+  uploadHttp.setTimeout(6000);
+  uploadHttp.setReuse(false);
   String uploadUrl = SUPABASE_URL + "/storage/v1/object/" + STORAGE_BUCKET + "/" + fileName;
   uploadHttp.begin(client, uploadUrl);
   uploadHttp.addHeader("apikey", SUPABASE_ANON_KEY);
@@ -178,13 +187,19 @@ void uploadScanToSupabase(camera_fb_t* fb, const ExgMetrics& m) {
 
   WiFiClientSecure dbClient;
   dbClient.setInsecure();
+  dbClient.setHandshakeTimeout(6);
+  dbClient.setTimeout(6);
   HTTPClient dbHttp;
+  dbHttp.setTimeout(6000);
+  dbHttp.setReuse(false);
   dbHttp.begin(dbClient, SUPABASE_URL + "/rest/v1/wolffia_scans");
   dbHttp.addHeader("apikey", SUPABASE_ANON_KEY);
   dbHttp.addHeader("Authorization", "Bearer " + SUPABASE_ANON_KEY);
   dbHttp.addHeader("Content-Type", "application/json");
-  dbHttp.POST(payload);
+  int dbCode = dbHttp.POST(payload);
   dbHttp.end();
+  Serial.printf("[CAM] Upload DB wolffia_scans HTTP %d | ExG=%.2f Panen=%.1f%%\n",
+                dbCode, m.exgScore, m.harvestPct);
 }
 
 void addCorsHeaders() {
@@ -278,6 +293,9 @@ void setup() {
   pinMode(FLASH_LED_PIN, OUTPUT);
   digitalWrite(FLASH_LED_PIN, LOW);
   Serial.begin(115200);
+  delay(500);
+  Serial.println();
+  Serial.println("=== NutriFlow ESP32-CAM Booting ===");
 
   initCamera();
 
@@ -287,13 +305,19 @@ void setup() {
     }
   }
 
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("ESP32-CAM menghubungkan WiFi");
+  Serial.print("[WIFI CAM] Menghubungkan ke ");
+  Serial.println(WIFI_SSID);
+  int tries = 0;
   while (WiFi.status() != WL_CONNECTED) {
-    delay(400);
+    delay(500);
     Serial.print(".");
+    if (++tries % 30 == 0) {
+      Serial.println("\n[WIFI CAM] Belum terhubung! Cek WiFi 2.4GHz & password.");
+    }
   }
-  Serial.println("\nESP32-CAM Siap! IP: http://" + WiFi.localIP().toString());
+  Serial.println("\n[WIFI CAM] ESP32-CAM Siap! IP: http://" + WiFi.localIP().toString());
 
   server.on("/capture", HTTP_GET, handleCaptureNow);
   server.on("/capture", HTTP_OPTIONS, []() { addCorsHeaders(); server.send(204); });
@@ -301,7 +325,11 @@ void setup() {
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/status", HTTP_OPTIONS, []() { addCorsHeaders(); server.send(204); });
   server.begin();
+  Serial.println("[READY] WebServer ESP32-CAM aktif di port 80.");
 }
+
+bool initialCamCaptureDone = false;
+unsigned long lastCamHeartbeatMs = 0;
 
 void loop() {
   server.handleClient();
@@ -310,6 +338,27 @@ void loop() {
     WiFi.reconnect();
     delay(1000);
     return;
+  }
+
+  if (millis() - lastCamHeartbeatMs > 8000UL) {
+    lastCamHeartbeatMs = millis();
+    Serial.printf("[CAM HEARTBEAT] IP=%s | RSSI=%d dBm\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  }
+
+  // Ambil 1 foto awal setelah boot agar status & galeri langsung terisi
+  if (!initialCamCaptureDone && millis() > 4000UL) {
+    initialCamCaptureDone = true;
+    lastAutoCaptureMs = millis();
+    digitalWrite(FLASH_LED_PIN, HIGH);
+    delay(200);
+    camera_fb_t* fb = esp_camera_fb_get();
+    digitalWrite(FLASH_LED_PIN, LOW);
+    if (fb) {
+      lastMetrics = analyzeWolffiaExG(fb);
+      uploadScanToSupabase(fb, lastMetrics);
+      esp_camera_fb_return(fb);
+    }
   }
 
   unsigned long intervalMs = 86400000UL / (unsigned long)max(1, photosPerDay);

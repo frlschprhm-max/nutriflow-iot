@@ -91,24 +91,26 @@ export default function Dashboard({ session, isDemo, onLogout, onSwitchToAuth })
         checkDeviceOnline(target.esp32MainIp),
       ]);
 
+      // Cloud fallback hanya aktif jika ada data baru dalam 90 detik terakhir (bukan 15 menit!)
+      // agar perangkat yang dimatikan cepat terdeteksi Offline
       const nowMs = Date.now();
-      const recentThresholdMs = 15 * 60 * 1000;
-      const lastSensorTs = !isDemo && sensors[0]?.created_at ? new Date(sensors[0].created_at).getTime() : 0;
-      const lastScanTs = !isDemo && scans[0]?.created_at ? new Date(scans[0].created_at).getTime() : 0;
+      const cloudWindowMs = 90 * 1000;
+      const lastSensorTs =
+        !isDemo && sensors[0]?.created_at ? new Date(sensors[0].created_at).getTime() : 0;
+      const lastScanTs =
+        !isDemo && scans[0]?.created_at ? new Date(scans[0].created_at).getTime() : 0;
 
-      const mainStatus =
-        mainLan.online
-          ? mainLan
-          : lastSensorTs && nowMs - lastSensorTs < recentThresholdMs
-          ? { online: true, label: 'Online (Cloud)', detail: 'Data sensor aktif' }
-          : mainLan;
+      const mainStatus = mainLan.online
+        ? mainLan
+        : lastSensorTs && nowMs - lastSensorTs < cloudWindowMs
+        ? { online: true, label: 'Online (Cloud)', detail: 'Baru kirim sensor' }
+        : mainLan;
 
-      const camStatus =
-        camLan.online
-          ? camLan
-          : lastScanTs && nowMs - lastScanTs < recentThresholdMs
-          ? { online: true, label: 'Online (Cloud)', detail: 'Foto scan aktif' }
-          : camLan;
+      const camStatus = camLan.online
+        ? camLan
+        : lastScanTs && nowMs - lastScanTs < cloudWindowMs
+        ? { online: true, label: 'Online (Cloud)', detail: 'Baru kirim foto' }
+        : camLan;
 
       setDeviceStatus({ cam: camStatus, main: mainStatus });
     },
